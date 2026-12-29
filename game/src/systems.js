@@ -1,4 +1,4 @@
-// GROOVEWRIGHT v2 second-order systems: the ledger layer over the groove
+// GROOVEWRIGHT v3 second-order systems: the ledger layer over the groove
 // law. Called-shot contracts (call it before you throw it), ghost/what-if
 // replay (your last line vs the no-sweep line), house caliper (measured
 // distances to the button), puzzle problems (set positions, one throw),
@@ -39,6 +39,18 @@ export function evaluateContract(contract, calledShot, audit, stones, team, befo
     countNoSweep: counting && (audit.sweepMetres || 0) < 0.3,
     reshape: (audit.reshapes || 0) >= 1,
     erased: (audit.erased || 0) > 0.25,
+    // v3 sluice + ballast conditions
+    channel: (audit.channelMetres || 0) > 1.5,
+    channel6: (audit.channelMetres || 0) > 6,
+    channelCount: (audit.channelMetres || 0) > 1.5 && counting,
+    channelSteal: (audit.channelMetres || 0) > 1.5 && steal,
+    washed: (audit.washedCells || 0) > 0,
+    gateOpened: (audit.gatesOpened || 0) >= 1,
+    heavyCount: audit.ballast === 'heavy' && counting,
+    heavyDeep: audit.ballast === 'heavy' && (audit.deepMetres || 0) > 0.5,
+    heavyCut: audit.ballast === 'heavy' && (audit.cuts || 0) >= 1,
+    lightRide: audit.ballast === 'light' && (audit.grooveMetres || 0) > 1.5,
+    lightCapture: audit.ballast === 'light' && (audit.captures || 0) >= 1,
   };
   const made = !!checks[contract.condition];
   return {
@@ -94,6 +106,8 @@ export function judgePuzzle(puzzle, stones, audit) {
     takeout: counting && (audit.removed || 0) >= 1,
     guard: stones.some(s => s.live && s.team === 0 && inFreeGuardZone(s)),
     draw: counting,
+    sluice: (audit.channelMetres || 0) > 1.0 && counting,
+    ballast: counting,
   };
   const solved = !!byShot[puzzle.shot];
   return {

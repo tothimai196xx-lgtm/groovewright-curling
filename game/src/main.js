@@ -1,10 +1,13 @@
-// GROOVEWRIGHT v2 — curling where the ice remembers, under named law.
+// GROOVEWRIGHT v3 — curling where the ice remembers, under named law.
 // Stones carve tiered grooves; crossings become junction switches; hit
 // weight cuts an opponent's groove; shallow writing refreezes shut; the
-// reshape brush bends a line. Called-shot contracts, ghost replay, house
-// zoom + caliper, puzzle problems and 2P hotseat sit on top. Full curling
+// reshape brush bends a line. v3: sluice gates flood deep tramlines into
+// carrying channels (G, between throws) and ballast classes — light /
+// standard / heavy (B) — change carve, curl, capture and collisions.
+// Called-shot contracts, ghost replay, house zoom + caliper, puzzle
+// problems and 2P hotseat sit on top. Full curling
 // underneath: ends, hammer, free-guard zone, hog line, house scoring.
-import { LOCKS, SKIPS, ICE_STATES, SHOT_TYPES, CHALLENGES, PUZZLES, lockById, iceById, shotById, makeRng, hashString } from './data.js';
+import { LOCKS, SKIPS, ICE_STATES, SHOT_TYPES, CHALLENGES, PUZZLES, BALLAST_CLASSES, ballastById, lockById, iceById, shotById, makeRng, hashString } from './data.js';
 import { SHEET, GrooveField, makeStone, cloneStones, stepPhysics, anyMoving, scoreEnd, simulateThrow, drawSpeed, distToButton, inFreeGuardZone, clamp } from './physics.js';
 import { contractForEnd, evaluateContract, caliperLine, ghostDelta, judgePuzzle, nextTurnHotseat } from './systems.js';
 import { chooseThrow } from './ai.js';
@@ -27,7 +30,7 @@ const S = {
   shotType: SHOT_TYPES[0], preview: null, previewDirty: true,
   movingStone: null, brush: { active: false, x: 0, y: 0, team: 0 }, brushTrail: [],
   auditLines: [], message: '', buttons: [], gaugeAngle: -0.6,
-  controlsHint: 'SPACE throw/sweep · R reshape · V ghost · 1–8 shot · P puzzles · 2 hotseat',
+  controlsHint: 'SPACE throw/sweep · G gate · B ballast · R reshape · V ghost · 1–0 shot · X hotseat',
   endCardLine1: '', endCardLine2: '', challengePage: 0, challengesDone: [],
   tournament: null, career: null, hash: '', aiTimer: 0, aiPlan: null,
   sweepHeld: false, mouse: { x: 0, y: 0, down: false }, challenge: null,
@@ -35,6 +38,9 @@ const S = {
   contract: null, contractPoints: [0, 0], calledShot: 'draw',
   ghostPath: null, ghostStone: null, ghostLabel: '', ghostVerdict: '', showGhost: true,
   brushMode: 'erase', mode2P: false, puzzle: null, puzzlesSolved: [],
+  // v3 sluice + ballast state
+  ballast: 'standard', gatesOpened: [0, 0], channelMetres: [0, 0],
+  ballastThrown: { light: 0, standard: 0, heavy: 0 }, pendingGate: null, puzzlePage: 0,
 };
 S.rng = makeRng(S.seed);
 loadCareer(); buildTournament(false); refreshHash();
@@ -83,9 +89,12 @@ function startMatch(opts = {}) {
   S.end = 1; S.totals = [0, 0]; S.ledger = []; S.hammer = opts.hammer ?? (S.rng() < 0.5 ? 0 : 1);
   S.grooves = new GrooveField(); S.auditLines = []; S.challenge = opts.challenge || null;
   S.puzzle = opts.puzzle || null; S.contractPoints = [0, 0];
+  S.ballast = 'standard'; S.gatesOpened = [0, 0]; S.channelMetres = [0, 0];
+  S.ballastThrown = { light: 0, standard: 0, heavy: 0 }; S.pendingGate = null;
   S.ghostPath = null; S.ghostVerdict = '';
   refreshHash();
   audit(`Match on ${S.lock.name} — ${S.ice.name}. ${S.ice.blurb}`);
+  audit(`Sluice gate shut (flow ${S.lock.sluice.toFixed(2)}): press G between throws to flood deep tramlines into a channel. B picks ballast.`);
   audit(S.hammer === 0 ? 'You hold the hammer in end 1.' : `${S.skip.name} holds the hammer in end 1.`);
   if (S.challenge) audit(`Named shot ${S.challenge.id}: ${S.challenge.name} — ${S.challenge.goal} (par ${S.challenge.par}).`);
   startEnd();
@@ -129,9 +138,35 @@ function setShotType(id, keepAim) {
   else if (S.thrownInEnd === 0) S.aim.weightMul = S.shotType.weight;
   S.previewDirty = true;
 }
+// Sluice gate, worked between throws: opening floods deep tramlines into
+// a running channel and washes shallow writing away; closing drains it.
+function toggleGate(team) {
+  if (S.grooves.sluiceOpen) {
+    S.grooves.closeSluice();
+    audit(`Sluice gate closed by ${team === 0 ? 'you' : S.skip.name} — channel drained, grooves remain.`);
+    S.message = 'Sluice gate SHUT — channel drained';
+  } else {
+    const flood = S.grooves.openSluice(S.lock.sluice);
+    S.gatesOpened[team]++;
+    S.pendingGate = { gatesOpened: 1, washedCells: flood.washed, channelCells: flood.channelCells };
+    audit(`Sluice gate OPEN (flow ${S.lock.sluice.toFixed(2)}): ${flood.channelCells} deep cells now run as channel (${flood.channelMetres.toFixed(1)} m), ${flood.washed} shallow cells washed away.`);
+    S.message = 'Sluice gate OPEN — deep tramlines run as channel';
+  }
+  S.previewDirty = true;
+  refreshButtons();
+}
+function cycleBallast() {
+  const i = BALLAST_CLASSES.findIndex(b => b.id === S.ballast);
+  S.ballast = BALLAST_CLASSES[(i + 1) % BALLAST_CLASSES.length].id;
+  const b = ballastById(S.ballast);
+  S.message = `Ballast: ${b.name} [${b.badge}] — ${b.blurb}`;
+  audit(`Ballast class: ${b.name} [${b.badge}] mass ${b.mass.toFixed(2)} — ${b.blurb}`);
+  S.previewDirty = true;
+  refreshButtons();
+}
 function aimSpec() {
   const draw = drawSpeed(env(), SHEET.teeY - 0.6);
-  return { team: S.mode2P ? S.turnTeam : 0, angle: S.aim.angle, speed: draw * S.aim.weightMul, curl: S.aim.curl };
+  return { team: S.mode2P ? S.turnTeam : 0, angle: S.aim.angle, speed: draw * S.aim.weightMul, curl: S.aim.curl, ballast: S.ballast };
 }
 function updatePreview() {
   if (S.mode !== 'aim') return;
@@ -143,7 +178,8 @@ function updatePreview() {
   S.aim.line01 = clamp(0.5 + S.aim.angle * 4.2, 0, 1);
   S.aim.weightLabel = `${(S.aim.weightMul * 100).toFixed(0)}% draw weight`;
   const d = distToButton(endStone);
-  S.aim.lineLabel = sim.audit.junctions ? 'takes junction switch'
+  S.aim.lineLabel = sim.audit.channelMetres > 1 ? `sluice channel ${sim.audit.channelMetres.toFixed(1)} m`
+    : sim.audit.junctions ? 'takes junction switch'
     : sim.audit.cuts ? 'cuts their groove'
     : sim.audit.deepMetres > 1 ? `deep tramline ${sim.audit.deepMetres.toFixed(1)} m`
     : sim.audit.captures ? `rides groove ${sim.audit.grooveMetres.toFixed(1)} m`
@@ -167,10 +203,15 @@ function launchStone(spec, team, sweepPlan, label) {
     captures: 0, grooveMetres: 0, deepMetres: 0, oppGrooveMetres: 0,
     junctions: 0, cuts: 0, cutDepth: 0, reshapes: 0, reshaped: 0,
     sweepMetres: 0, erased: 0, collisions: 0, removed: 0,
+    channelMetres: 0, channelRides: 0, gatesOpened: 0, washedCells: 0,
+    ballast: spec.ballast || S.ballast,
   };
+  if (S.pendingGate) { Object.assign(throwAudit, S.pendingGate); S.pendingGate = null; }
+  S.ballastThrown[throwAudit.ballast]++;
   throwTeam = team; aiSweepPlan = sweepPlan || null; throwStartedAt = S.time;
-  const stone = makeStone(team, 0, 0.6);
-  stone.thrown = true; stone.spin = spec.curl ?? 1;
+  for (const s of S.stones) s._primary = false;
+  const stone = makeStone(team, 0, 0.6, spec.ballast || S.ballast);
+  stone.thrown = true; stone._primary = true; stone.spin = spec.curl ?? 1;
   stone.vx = Math.sin(spec.angle) * spec.speed;
   stone.vy = Math.cos(spec.angle) * spec.speed;
   S.stones.push(stone); S.movingStone = stone;
@@ -203,6 +244,8 @@ function finishThrow() {
   S.countingIds = score.counting;
   const who = throwTeam === 0 ? 'Your stone' : `${S.skip.name}'s stone`;
   const bits = [];
+  if (a.gatesOpened) bits.push(`gate opened, ${a.washedCells} shallow cells washed`);
+  if (a.channelMetres > 0.5) bits.push(`carried by the sluice channel ${a.channelMetres.toFixed(1)} m`);
   if (a.junctions) bits.push('took the junction switch');
   if (a.cuts) bits.push(`cut their groove (${(a.cutDepth || 0).toFixed(2)} severed)`);
   if (a.deepMetres > 1) bits.push(`rode the deep tramline ${a.deepMetres.toFixed(1)} m`);
@@ -214,7 +257,8 @@ function finishThrow() {
   const rest = stone && S.stones.includes(stone) && stone.live
     ? `rests ${(distToButton(stone) * 100).toFixed(0)} cm from the button`
     : 'is out of play';
-  audit(`${who} ${rest}${bits.length ? ' — ' + bits.join('; ') : ''}. ${score.team >= 0 ? TEAM[score.team].short + ' counting ' + score.points : 'House empty'}.`);
+  S.channelMetres[throwTeam] += a.channelMetres || 0;
+  audit(`${who} [${ballastById(a.ballast).badge} ballast] ${rest}${bits.length ? ' — ' + bits.join('; ') : ''}. ${score.team >= 0 ? TEAM[score.team].short + ' counting ' + score.points : 'House empty'} · gates opened ${S.gatesOpened[0]}–${S.gatesOpened[1]}, channel ${S.channelMetres[0].toFixed(1)}–${S.channelMetres[1].toFixed(1)} m.`);
   if (throwTeam === 0) {
     if (a.captures) S.career.groovesRidden++;
     if (a.erased > 0.15) S.career.groovesErased++;
@@ -259,12 +303,12 @@ function endOfEnd(score) {
   bell(score.team === 0);
   if (S.challenge && S.end === 1 && score.team === 0 && score.points >= 1) {
     if (!S.challengesDone.includes(S.challenge.id)) S.challengesDone.push(S.challenge.id);
-    audit(`Named shot chalked off: ${S.challenge.name} (${S.challengesDone.length}/96).`);
+    audit(`Named shot chalked off: ${S.challenge.name} (${S.challengesDone.length}/${CHALLENGES.length}).`);
     saveCareer();
   }
   if (!blank) S.hammer = 1 - score.team;
   const refreeze = S.grooves.fade(S.ice.decay);
-  audit(`Refreeze: ${refreeze.cleared} shallow cells closed shut, ${refreeze.deepKept} deep tramline cells kept. Contract pts ${S.contractPoints[0]}–${S.contractPoints[1]}.`);
+  audit(`Refreeze: ${refreeze.cleared} shallow cells closed shut, ${refreeze.deepKept} deep tramline cells kept${refreeze.drained ? ', sluice channel drained' : ''}. Contract pts ${S.contractPoints[0]}–${S.contractPoints[1]}.`);
   if (S.end >= S.endsTotal) {
     S.mode = 'matchEnd';
     const won = S.totals[0] > S.totals[1], tied = S.totals[0] === S.totals[1];
@@ -303,21 +347,24 @@ function refreshButtons() {
   if (S.mode === 'menu') {
     add('▶ Play match', 110, 520, 155, () => { S._careerCounted = false; startMatch(); }, true);
     add('Tournament', 275, 520, 140, () => { S.mode = 'bracket'; refreshButtons(); });
-    add('96 shots', 425, 520, 115, () => { S.mode = 'challenges'; refreshButtons(); });
+    add('128 shots', 425, 520, 115, () => { S.mode = 'challenges'; refreshButtons(); });
     add('Puzzles', 550, 520, 110, () => { S.mode = 'puzzles'; refreshButtons(); });
     add(S.mode2P ? '2P: ON' : '2P hotseat', 670, 520, 120, () => { S.mode2P = !S.mode2P; refreshButtons(); });
   } else if (S.mode === 'aim') {
-    add('THROW (Space)', 902, 606, 160, () => launchStone(aimSpec(), aimSpec().team, null,
+    add('THROW', 902, 606, 104, () => launchStone(aimSpec(), aimSpec().team, null,
       S.mode2P ? `Keeper ${S.turnTeam + 1} throws — sweep or reshape` : 'Your stone is away — sweep to erase, R to reshape'), true);
-    add(S.brushMode === 'reshape' ? 'Brush: RESHAPE' : 'Brush: ERASE', 1072, 606, 110,
-      () => { S.brushMode = S.brushMode === 'reshape' ? 'erase' : 'reshape'; refreshButtons(); });
-    add('Menu', 1192, 606, 62, () => { S.mode = 'menu'; refreshButtons(); });
+    add(S.grooves.sluiceOpen ? 'Gate: OPEN' : 'Gate: SHUT', 1012, 606, 96,
+      () => toggleGate(S.mode2P ? S.turnTeam : 0), false, 13.5);
+    add(`Ballast: ${ballastById(S.ballast).badge}`, 1114, 606, 80, () => cycleBallast(), false, 13.5);
+    add(S.brushMode === 'reshape' ? 'Reshape' : 'Erase', 1200, 606, 54,
+      () => { S.brushMode = S.brushMode === 'reshape' ? 'erase' : 'reshape'; refreshButtons(); }, false, 12.5);
   } else if (S.mode === 'bracket') {
     add('▶ Play quarter-final', 300, 606, 230, () => { S.tournament.live = true; S._careerCounted = false; startMatch(); }, true);
     add('Back', 550, 606, 110, () => { S.mode = 'menu'; refreshButtons(); });
   } else if (S.mode === 'career' || S.mode === 'challenges' || S.mode === 'puzzles') {
-    if (S.mode === 'challenges') add('Next page', 430, 606, 140, () => { S.challengePage = (S.challengePage + 1) % 6; refreshButtons(); });
-    add('Back', S.mode === 'challenges' ? 590 : 500, 606, 110, () => { S.mode = 'menu'; refreshButtons(); });
+    if (S.mode === 'challenges') add('Next page', 430, 606, 140, () => { S.challengePage = (S.challengePage + 1) % 8; refreshButtons(); });
+    if (S.mode === 'puzzles') add('Next page', 430, 606, 140, () => { S.puzzlePage = (S.puzzlePage + 1) % 3; refreshButtons(); });
+    add('Back', (S.mode === 'challenges' || S.mode === 'puzzles') ? 590 : 500, 606, 110, () => { S.mode = 'menu'; refreshButtons(); });
   } else if (S.mode === 'endScore') {
     add('▶ Next end', 902, 606, 170, () => { S.end++; startEnd(); }, true);
   } else if (S.mode === 'matchEnd') {
@@ -357,8 +404,8 @@ canvas.addEventListener('pointerdown', e => {
     return;
   }
   if (S.mode === 'puzzles') {
-    PUZZLES.slice(0, 16).forEach(pz => {
-      const i = pz.id - 1, col = i % 2, row = Math.floor(i / 2);
+    PUZZLES.slice(S.puzzlePage * 16, S.puzzlePage * 16 + 16).forEach((pz, i) => {
+      const col = i % 2, row = Math.floor(i / 2);
       const x = 105 + col * 385, y = 212 + row * 46;
       if (p.x >= x && p.x <= x + 365 && p.y >= y - 18 && p.y <= y + 22) {
         S._careerCounted = false;
@@ -397,11 +444,14 @@ window.addEventListener('keydown', e => {
     S.sweepHeld = true;
   }
   if (k === 'q' || k === 'e') { S.aim.curl = k === 'q' ? 1 : -1; S.previewDirty = true; }
-  if (k >= '1' && k <= '8') setShotType(SHOT_TYPES[Number(k) - 1].id);
+  if (k >= '1' && k <= '9') setShotType(SHOT_TYPES[Number(k) - 1].id);
+  if (k === '0') setShotType(SHOT_TYPES[9].id);
+  if (k === 'g' && S.mode === 'aim') toggleGate(S.mode2P ? S.turnTeam : 0);
+  if (k === 'b' && S.mode === 'aim') cycleBallast();
   if (k === 'r') { S.brushMode = S.brushMode === 'reshape' ? 'erase' : 'reshape'; refreshButtons(); }
   if (k === 'v') { S.showGhost = !S.showGhost; if (!S.showGhost) S.ghostPath = null; }
   if (k === 'p') { S.mode = 'puzzles'; refreshButtons(); }
-  if (k === '2') { S.mode2P = !S.mode2P; refreshButtons(); }
+  if (k === 'x') { S.mode2P = !S.mode2P; refreshButtons(); }
   if (k === 'arrowleft') { S.aim.angle = clamp(S.aim.angle - 0.004, -0.16, 0.16); S.previewDirty = true; }
   if (k === 'arrowright') { S.aim.angle = clamp(S.aim.angle + 0.004, -0.16, 0.16); S.previewDirty = true; }
   if (k === 'arrowup') { S.aim.weightMul = clamp(S.aim.weightMul + 0.01, 0.72, 1.62); S.previewDirty = true; }
@@ -421,9 +471,9 @@ window.addEventListener('keydown', e => {
 window.addEventListener('keyup', e => { if (e.key === ' ') S.sweepHeld = false; });
 
 // ---------- staged screenshots (real renders of this code, seeded) ----------
-function scriptedThrow(team, angle, weightMul, curl, sweep) {
+function scriptedThrow(team, angle, weightMul, curl, sweep, ballast = 'standard') {
   const draw = drawSpeed(env(), SHEET.teeY - 0.6);
-  const spec = { team, angle, speed: draw * weightMul, curl };
+  const spec = { team, angle, speed: draw * weightMul * Math.sqrt(ballastById(ballast).friction), curl, ballast };
   const plan = sweep ? (t, st) => (st.y > 18 ? { active: true, x: st.x + Math.sin(t * 20) * 0.25, y: st.y + 0.55, power: 1 } : null) : null;
   const sim = simulateThrow(S.stones, S.grooves, env(), spec, plan);
   S.stones = sim.stones; S.grooves = sim.grooves;
@@ -431,71 +481,90 @@ function scriptedThrow(team, angle, weightMul, curl, sweep) {
 }
 // Aim a scripted stone at a target spot, compensating for late curl
 // (about 0.85 m of drift on pebbled ice, scaled by the ice's curl).
-function scriptedTarget(team, tx, ty, curl, sweep) {
-  const drift = 0.85 * (S.ice.curl / 0.075) * curl;
+function scriptedTarget(team, tx, ty, curl, sweep, ballast = 'standard') {
+  const drift = 0.85 * (S.ice.curl / 0.075) * curl * ballastById(ballast).curl;
   const angle = Math.atan2(tx + drift, Math.max(6, ty - 0.6));
   const weightMul = Math.sqrt(Math.max(0.3, (ty - 0.6) / (SHEET.teeY - 0.6)));
-  return scriptedThrow(team, angle, weightMul, curl, sweep);
+  return scriptedThrow(team, angle, weightMul, curl, sweep, ballast);
 }
 // Place resting stones for a staged screenshot after the grooves have been
 // written by real simulated throws (collisions would scatter the tableau).
 function placeStones(list) {
-  S.stones = list.map(([team, x, y]) => {
-    const s = makeStone(team, x, y); s.thrown = true; s.spin = x >= 0 ? -1 : 1; return s;
+  S.stones = list.map(([team, x, y, ballast]) => {
+    const s = makeStone(team, x, y, ballast || 'standard'); s.thrown = true; s.spin = x >= 0 ? -1 : 1; return s;
   });
 }
-function stageGhost(angle, weightMul, curl, label) {
+function stageGhost(angle, weightMul, curl, label, ballast = 'standard') {
   const draw = drawSpeed(env(), SHEET.teeY - 0.6);
   const sim = simulateThrow(S.stones, S.grooves, env(),
-    { team: 0, angle, speed: draw * weightMul, curl }, null);
+    { team: 0, angle, speed: draw * weightMul, curl, ballast }, null);
   S.ghostPath = sim.path; S.ghostStone = sim.stone; S.ghostLabel = label;
 }
 function stageShot(n) {
   S.mode = 'shot'; S.buttons = []; S.brushMode = 'erase'; S.mode2P = false; S.puzzle = null;
+  S.grooves = new GrooveField(); S.ballast = 'standard';
+  S.gatesOpened = [0, 0]; S.channelMetres = [0, 0];
+  S.ballastThrown = { light: 0, standard: 0, heavy: 0 }; S.pendingGate = null;
+  S.auditLines = [];
   if (n === 1) {
-    S.lock = LOCKS[7]; S.ice = ICE_STATES[9]; S.skip = SKIPS[26];
+    // SLUICE GATE OPEN: deep tramlines flooded into a running channel,
+    // a light-ballast stone caught mid-carry, shallow writing washed away.
+    S.lock = LOCKS[18]; S.ice = ICE_STATES[14]; S.skip = SKIPS[36]; // Sluicegate / channel ice / Dana Fenwick
     S.end = 3; S.endsTotal = 8; S.totals = [2, 2]; S.hammer = 0; S.turnTeam = 0;
     S.ledger = [{ end: 1, team: 0, points: 2 }, { end: 2, team: 1, points: 2 }];
-    scriptedTarget(1, -0.15, 26.6, 1);           // slate centre guard
-    scriptedTarget(0, 0.55, 30.5, -1);          // brass draw writes the groove
-    scriptedTarget(1, -0.75, 29.6, 1);          // slate draw, left of house
-    scriptedTarget(0, 0.85, 27.4, -1);          // brass corner guard
-    scriptedTarget(1, 0.25, 30.9, -1);          // slate back of house
-    scriptedTarget(0, -0.45, 29.8, 1);          // brass front of house
-    placeStones([[1, -0.15, 26.6], [0, 0.55, 30.5], [1, -0.75, 29.6], [0, 0.85, 27.4], [1, 0.25, 30.9], [0, -0.45, 29.8]]);
+    scriptedTarget(1, -0.15, 26.6, 1);                       // slate centre guard
+    scriptedTarget(0, 0.55, 30.5, -1, false, 'heavy');       // heavy writes the tramline
+    scriptedTarget(0, 0.55, 30.5, -1, false, 'heavy');       // twice: deep tier
+    scriptedTarget(1, -0.75, 29.6, 1);                       // slate draw
+    scriptedTarget(0, 0.85, 27.4, -1, false, 'light');       // light corner guard
+    scriptedTarget(1, 0.25, 30.9, -1);                       // slate back of house
+    // The written tramline the gate will flood, hack to house.
+    for (let y = 5; y < 29.6; y += 0.35) {
+      const x = Math.sin((y - 5) * 0.16) * 0.55;
+      S.grooves.carve(x, y, Math.cos((y - 5) * 0.16) * 0.09, 1, 0.62, 0);
+      S.grooves.carve(x, y, Math.cos((y - 5) * 0.16) * 0.09, 1, 0.62, 0);
+    }
+    const flood = S.grooves.openSluice(S.lock.sluice);
+    S.gatesOpened = [1, 0]; S.channelMetres = [5.8, 0]; S.ballast = 'light';
+    S.ballastThrown = { light: 2, standard: 3, heavy: 2 };
+    placeStones([[1, -0.15, 26.6, 'standard'], [0, 0.55, 30.5, 'heavy'], [1, -0.75, 29.6, 'standard'],
+      [0, 0.85, 27.4, 'light'], [1, 0.25, 30.9, 'heavy'], [0, -0.45, 29.8, 'light']]);
     S.thrownByTeam = [3, 3]; S.stonesLeft = [5, 5]; S.thrownInEnd = 6;
-    // Seventh stone, caught mid-ride in the written groove, brushes down.
-    const moving = makeStone(0, -0.28, 25.4);
-    moving.thrown = true; moving.spin = 1; moving.vx = 0.05; moving.vy = 1.1;
+    const moving = makeStone(0, -0.05, 24.9, 'light');
+    moving.thrown = true; moving.spin = 1; moving.vx = 0.05; moving.vy = 1.15;
     S.stones.push(moving); S.movingStone = moving;
-    S.brush = { active: true, x: -0.28, y: 26.1, team: 0 };
+    S.brush = { active: true, x: -0.05, y: 25.6, team: 0 };
     S.brushTrail = [];
     for (let i = 0; i <= 22; i++) {
       const t = i / 22;
-      S.brushTrail.push({ x: -0.55 + Math.sin(t * 2.4) * 0.22 + t * 0.27, y: 19.5 + t * 6.6 });
+      S.brushTrail.push({ x: -0.45 + Math.sin(t * 2.4) * 0.20 + t * 0.40, y: 19.5 + t * 6.1 });
     }
     S.countingIds = scoreEnd(S.stones).counting;
-    S.contract = { id: 3, name: 'Switch Contract', shot: 'switch', condition: 'junction', bonus: 3 };
-    stageGhost(0.02, 0.99, -1, 'GHOST (no-switch line)');
-    audit('End 3 at Holloway Deep Lock — junction ice, deep tramlines brass-edged.');
-    audit('Your stone takes the junction switch (◆) onto the deeper branch: deep groove grips.');
-    audit('Switch Contract called: take the branch, bank +3. Ghost shows the no-switch line.');
-    S.message = 'Junction switch — deeper branch wins';
+    S.contract = { id: 25, name: 'Sluice Contract', shot: 'sluice', condition: 'channel', bonus: 3 };
+    stageGhost(0.02, 0.92, 1, 'GHOST (gate-shut line)', 'light');
+    audit(`Sluice gate OPEN at Sluicegate Pound (flow ${S.lock.sluice.toFixed(2)}): ${flood.channelCells} deep cells run as channel, ${flood.washed} shallow cells washed away.`);
+    audit('Light ballast [L] in the channel: water carries + steers it home — channel 5.8 m so far.');
+    audit('Sluice Contract called: ride the channel, bank +3. G works the gate between throws.');
+    S.message = 'Sluice gate OPEN — channel carries light ballast';
   } else if (n === 2) {
-    S.lock = LOCKS[3]; S.ice = ICE_STATES[10]; S.skip = SKIPS[25]; S.brushMode = 'reshape';
+    // BALLAST CLASSES: heavy trench vs light curl/capture, badges on stones.
+    S.lock = LOCKS[19]; S.ice = ICE_STATES[13]; S.skip = SKIPS[37]; S.brushMode = 'reshape'; // Ballast Yard / quarry-dust / Ruth Quarry
     S.end = 5; S.endsTotal = 8; S.totals = [4, 3]; S.hammer = 1; S.turnTeam = 0;
     S.ledger = [{ end: 1, team: 0, points: 2 }, { end: 2, team: 1, points: 1 }, { end: 3, team: 0, points: 2 }, { end: 4, team: 1, points: 2 }];
-    scriptedTarget(0, 0.30, 26.8, -1);          // brass guard
-    scriptedTarget(1, -0.55, 30.2, 1);          // slate draw
-    scriptedTarget(0, 0.80, 29.7, -1);          // brass draw
-    scriptedTarget(1, -0.90, 27.6, 1);          // slate corner guard
-    scriptedTarget(0, -0.20, 30.8, 1);          // brass back house
-    scriptedTarget(1, 0.45, 30.4, -1);          // slate writes a deep line
-    scriptedTarget(0, -1.05, 29.9, 1);          // brass wide draw
-    placeStones([[0, 0.30, 26.8], [1, -0.55, 30.2], [0, 0.80, 29.7], [1, -0.90, 27.6], [0, -0.20, 30.8], [1, 0.45, 30.4], [0, -1.05, 29.9]]);
+    scriptedTarget(0, 0.30, 26.8, -1, false, 'heavy');       // heavy guard writes deep
+    scriptedTarget(1, -0.55, 30.2, 1, false, 'light');       // light draw curls in
+    scriptedTarget(0, 0.80, 29.7, -1, false, 'heavy');
+    scriptedTarget(1, -0.90, 27.6, 1, false, 'standard');
+    scriptedTarget(0, -0.20, 30.8, 1, false, 'heavy');
+    scriptedTarget(1, 0.45, 30.4, -1, false, 'light');
+    scriptedTarget(0, -1.05, 29.9, 1, false, 'light');
+    placeStones([[0, 0.30, 26.8, 'heavy'], [1, -0.55, 30.2, 'light'], [0, 0.80, 29.7, 'heavy'],
+      [1, -0.90, 27.6, 'standard'], [0, -0.20, 30.8, 'heavy'], [1, 0.45, 30.4, 'light'], [0, -1.05, 29.9, 'light']]);
     S.thrownByTeam = [4, 3]; S.stonesLeft = [4, 5]; S.thrownInEnd = 7;
-    const moving = makeStone(0, 0.34, 24.6);
-    moving.thrown = true; moving.spin = -1; moving.vx = -0.04; moving.vy = 0.95;
+    S.ballast = 'heavy';
+    S.ballastThrown = { light: 3, standard: 1, heavy: 3 };
+    const moving = makeStone(0, 0.34, 24.6, 'heavy');
+    moving.thrown = true; moving.spin = -1; moving.vx = -0.04; moving.vy = 1.05;
     S.stones.push(moving); S.movingStone = moving;
     S.brush = { active: true, x: 0.34, y: 25.3, team: 0 };
     S.brushTrail = [];
@@ -504,64 +573,76 @@ function stageShot(n) {
       S.brushTrail.push({ x: 0.62 - t * 0.28 + Math.sin(t * 9) * 0.16, y: 18.8 + t * 6.5 });
     }
     S.countingIds = scoreEnd(S.stones).counting;
-    S.contract = { id: 4, name: 'Sever Contract', shot: 'cut', condition: 'cut', bonus: 3 };
-    stageGhost(-0.01, 1.05, 1, 'GHOST (their tramline)');
-    audit('End 5 at Dunmore Staircase — thaw-cut ice: hit weight severs grooves.');
-    audit('Groove-cut called: cross Yuri Ostrov\u2019s tramline fast, steal the line, +3 contract.');
-    audit('Reshape brush down: bending the written line around the guard, not erasing it.');
-    S.message = 'Groove-cut + reshape brush';
+    S.contract = { id: 29, name: 'Heavy Contract', shot: 'ballast', condition: 'heavyCount', bonus: 3 };
+    stageGhost(-0.01, 1.0, 1, 'GHOST (light-stone line)', 'light');
+    audit('Ballast classes on the sheet: HEAVY [H] carves a deep trench, curls little, shrugs off capture.');
+    audit('LIGHT [L] curls hard and captures eagerly; STANDARD [S] is the keeper\u2019s everyday stone. B cycles class.');
+    audit('Heavy Contract called: count with heavy ballast, bank +3. Gate shut — flood it with G.');
+    S.message = 'Ballast classes — heavy writes, light curls';
   } else if (n === 3) {
-    S.lock = LOCKS[11]; S.ice = ICE_STATES[1]; S.skip = SKIPS[11];
+    S.lock = LOCKS[11]; S.ice = ICE_STATES[9]; S.skip = SKIPS[11]; // Larkspur / junction ice / Wren Lark
     S.end = 6; S.endsTotal = 8; S.totals = [5, 4]; S.hammer = 0; S.turnTeam = 1;
     S.ledger = [{ end: 1, team: 1, points: 2 }, { end: 2, team: 0, points: 2 }, { end: 3, team: 0, points: 1 }, { end: 4, team: 1, points: 2 }, { end: 5, team: 0, points: 2 }];
     const seq = [
-      [1, -0.15, 26.6, 1], [0, 0.55, 30.5, -1], [1, -0.75, 29.6, 1], [0, 0.85, 27.4, -1],
-      [1, 0.25, 30.9, -1], [0, -0.45, 29.8, 1], [1, 1.05, 30.1, -1], [0, -0.95, 30.6, 1],
-      [1, -0.35, 27.8, 1], [0, 0.15, 29.5, -1], [1, -1.15, 29.8, 1], [0, 0.95, 30.9, -1],
+      [1, -0.15, 26.6, 1, 'standard'], [0, 0.55, 30.5, -1, 'heavy'], [1, -0.75, 29.6, 1, 'light'], [0, 0.85, 27.4, -1, 'standard'],
+      [1, 0.25, 30.9, -1, 'heavy'], [0, -0.45, 29.8, 1, 'light'], [1, 1.05, 30.1, -1, 'standard'], [0, -0.95, 30.6, 1, 'light'],
+      [1, -0.35, 27.8, 1, 'standard'], [0, 0.15, 29.5, -1, 'heavy'], [1, -1.15, 29.8, 1, 'light'], [0, 0.95, 30.9, -1, 'standard'],
     ];
-    seq.forEach(([t, tx, ty, c]) => scriptedTarget(t, tx, ty, c, t === 0));
-    placeStones(seq.map(([t, tx, ty]) => [t, tx, ty]));
+    seq.forEach(([t, tx, ty, c, b]) => scriptedTarget(t, tx, ty, c, t === 0, b));
+    placeStones(seq.map(([t, tx, ty, , b]) => [t, tx, ty, b]));
     S.thrownByTeam = [6, 6]; S.stonesLeft = [2, 2]; S.thrownInEnd = 12;
+    S.ballastThrown = { light: 4, standard: 5, heavy: 3 };
     S.brushTrail = [];
     for (let i = 0; i <= 18; i++) { const t = i / 18; S.brushTrail.push({ x: -0.4 + t * 0.5, y: 21 + t * 6.4 }); }
     S.brush = { active: true, x: 0.1, y: 27.6, team: 0 };
     const score = scoreEnd(S.stones);
     S.countingIds = score.counting;
-    S.contract = { id: 1, name: 'Button Contract', shot: 'draw', condition: 'count', bonus: 2 };
+    S.contract = { id: 3, name: 'Switch Contract', shot: 'switch', condition: 'junction', bonus: 3 };
     stageGhost(0.015, 1.0, 1, 'GHOST (no-sweep line)');
     S.ghostVerdict = 'ghost 41 cm — brush beat the ghost';
     audit(`End 6 at Larkspur Flight — ${score.team >= 0 ? TEAM[score.team].short + ' counting ' + score.points : 'house empty'} with two stones each to come.`);
-    audit('Caliper + house zoom read the count; ghost replay: no-sweep line finished 41 cm.');
-    audit('Refreeze next end closes shallow writing — only deep tramlines survive.');
-    S.message = 'House counting — caliper + zoom';
+    audit('Junction switch (◆) + caliper + house zoom read the count; ghost replay: no-sweep line 41 cm.');
+    audit('Gate shut this end: open it (G) and the deep tramlines become a carrying channel.');
+    S.message = 'House counting — junction, caliper, zoom';
   } else {
-    // Puzzle problem on the sheet + contract + 2P hotseat label: the ledger
-    // layer, with the house, both teams and the brush trail still readable.
-    S.lock = LOCKS[14]; S.ice = ICE_STATES[11]; S.skip = SKIPS[28];
+    // Puzzle + contract + 2P hotseat with the gate open on Tidepool Lock.
+    S.lock = LOCKS[23]; S.ice = ICE_STATES[12]; S.skip = SKIPS[47]; // Tidepool / meltwater / Ivy Larkspur
     S.end = 7; S.endsTotal = 8; S.totals = [6, 6]; S.hammer = 0; S.turnTeam = 1; S.mode2P = true;
     S.ledger = [
       { end: 1, team: 0, points: 2 }, { end: 2, team: 1, points: 2 }, { end: 3, team: 0, points: 1 },
       { end: 4, team: 1, points: 2 }, { end: 5, team: 0, points: 2 }, { end: 6, team: 1, points: 2 },
     ];
-    scriptedTarget(1, -0.15, 26.6, 1); scriptedTarget(0, 0.55, 30.5, -1);
-    scriptedTarget(1, -0.75, 29.6, 1); scriptedTarget(0, 0.85, 27.4, -1);
-    scriptedTarget(1, 0.25, 30.9, -1); scriptedTarget(0, -0.45, 29.8, 1);
-    placeStones([[1, -0.15, 26.6], [0, 0.55, 30.5], [1, -0.75, 29.6], [0, 0.85, 27.4], [1, 0.25, 30.9], [0, -0.45, 29.8]]);
+    scriptedTarget(1, -0.15, 26.6, 1, false, 'standard');
+    scriptedTarget(0, 0.55, 30.5, -1, false, 'heavy');
+    scriptedTarget(0, 0.55, 30.5, -1, false, 'heavy');
+    scriptedTarget(1, -0.75, 29.6, 1, false, 'light');
+    scriptedTarget(0, 0.85, 27.4, -1, false, 'standard');
+    scriptedTarget(1, 0.25, 30.9, -1, false, 'heavy');
+    for (let y = 5; y < 29.6; y += 0.35) {
+      const x = Math.sin((y - 5) * 0.15 + 0.4) * 0.5;
+      S.grooves.carve(x, y, Math.cos((y - 5) * 0.15 + 0.4) * 0.08, 1, 0.62, 0);
+      S.grooves.carve(x, y, Math.cos((y - 5) * 0.15 + 0.4) * 0.08, 1, 0.62, 0);
+    }
+    const flood = S.grooves.openSluice(S.lock.sluice);
+    S.gatesOpened = [1, 1]; S.channelMetres = [3.9, 2.7]; S.ballast = 'light';
+    S.ballastThrown = { light: 2, standard: 2, heavy: 3 };
+    placeStones([[1, -0.15, 26.6, 'standard'], [0, 0.55, 30.5, 'heavy'], [1, -0.75, 29.6, 'light'],
+      [0, 0.85, 27.4, 'standard'], [1, 0.25, 30.9, 'heavy'], [0, -0.45, 29.8, 'light']]);
     S.thrownByTeam = [3, 3]; S.stonesLeft = [5, 5]; S.thrownInEnd = 6;
-    const moving = makeStone(1, 0.30, 24.9);
-    moving.thrown = true; moving.spin = -1; moving.vx = -0.03; moving.vy = 1.0;
+    const moving = makeStone(1, 0.30, 24.9, 'light');
+    moving.thrown = true; moving.spin = -1; moving.vx = -0.03; moving.vy = 1.05;
     S.stones.push(moving); S.movingStone = moving;
     S.brushTrail = [];
     for (let i = 0; i <= 16; i++) { const t = i / 16; S.brushTrail.push({ x: 0.3 - t * 0.3, y: 20 + t * 6 }); }
     S.brush = { active: true, x: 0.3, y: 25.6, team: 1 };
     S.countingIds = scoreEnd(S.stones).counting;
-    S.puzzle = PUZZLES[0];
-    S.contract = { id: 23, name: 'Hammer Contract', shot: 'draw', condition: 'count2', bonus: 3 };
-    stageGhost(-0.02, 1.0, -1, 'GHOST (Keeper 1 line)');
-    audit('Puzzle 1 The Crossing + Hammer Contract, 2P hotseat: Keeper 2 to throw.');
-    audit('96 named shots, 24 puzzles, 24 contracts — every groove you ride is kept in the book.');
-    audit('Hard refreeze: shallow writing already closed shut; deep tramlines remain.');
-    S.message = 'Puzzle + contract + hotseat';
+    S.puzzle = PUZZLES[24]; // Open Gate Problem
+    S.contract = { id: 26, name: 'Channel Count', shot: 'sluice', condition: 'channelCount', bonus: 4 };
+    stageGhost(-0.02, 0.94, -1, 'GHOST (Keeper 1 line)', 'light');
+    audit(`Puzzle 25 Open Gate Problem + Channel Count contract, 2P hotseat: Keeper 2 to throw, gate OPEN (${flood.channelCells} channel cells).`);
+    audit('128 named shots, 36 puzzles, 36 contracts — gates opened 1–1, channel 3.9–2.7 m in the book.');
+    audit('Light ballast rides the tide channel; heavy ballast would shrug the current off.');
+    S.message = 'Puzzle + channel contract + hotseat';
   }
   refreshHash();
 }
@@ -580,7 +661,9 @@ function frame(now) {
         { stones: S.stones, grooves: S.grooves, env: env(), team: 1, thrownCount: S.thrownInEnd, stonesLeft: S.stonesLeft[1], hammerTeam: S.hammer },
         S.skip, S.rng);
       audit(`Skip's call: ${choice.why}.`);
-      launchStone(choice.spec, 1, choice.sweep, `${S.skip.name} throws`);
+      if (choice.gate === 'open' && !S.grooves.sluiceOpen) toggleGate(1);
+      else if (choice.gate === 'close' && S.grooves.sluiceOpen) toggleGate(1);
+      launchStone(choice.spec, 1, choice.sweep, `${S.skip.name} throws [${ballastById(choice.ballast).badge} ballast]`);
     }
   }
   if (S.mode === 'sliding' && S.movingStone) {

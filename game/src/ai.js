@@ -5,8 +5,13 @@
 // a hitter pays for stones removed. v2: skips also aim at junction
 // switches, throw hit-weight groove-cuts across your tramline, pay extra
 // for deep-groove metres, and avoid riding your deep groove unless they
-// trust it enough to steal it. Execution error comes from nerve.
+// trust it enough to steal it. v3: skips also work the sluice gate —
+// opening it to flood deep tramlines into a carrying channel (and wash
+// your shallow writing), closing it against your channel — and pick a
+// ballast class per throw: heavy to cut/take out/write, light to curl,
+// capture and ride the channel. Execution error comes from nerve.
 import { SHEET, simulateThrow, scoreEnd, distToButton, inHouse, inFreeGuardZone, drawSpeed, clamp } from './physics.js';
+import { ballastById } from './data.js';
 
 // Position value from `team`'s point of view after a simulated throw.
 export function evaluatePosition(stones, team, ctx) {
@@ -79,18 +84,51 @@ function candidateThrows(state, skip) {
       const mid = myDeep[Math.floor(myDeep.length / 2)];
       targets.push({ kind: 'groove', tx: mid.x * 0.5, ty: SHEET.teeY, speedMul: 0.98, viaX: mid.x, viaY: mid.y });
     }
+    // v3 sluice law: ride a running channel, open the gate to make one
+    // from deep tramlines, or close it against the opponent's channel.
+    const sluiceTrust = skip.sluiceTrust ?? skip.grooveTrust;
+    if (grooves.sluiceOpen) {
+      const chan = grooves.channelCells().filter(c => c.y > 14 && c.y < 29.5);
+      if (chan.length > 4) {
+        const mid = chan[Math.floor(chan.length / 2)];
+        targets.push({ kind: 'sluice', tx: mid.x * 0.5, ty: SHEET.teeY - 0.2, speedMul: 0.86, viaX: mid.x, viaY: mid.y });
+      }
+      const oppChan = chan.filter(c => c.owner === 1 - team).length;
+      const myChan = chan.filter(c => c.owner === team).length;
+      if (oppChan > myChan + 4) {
+        targets.push({ kind: 'gateclose', tx: 0, ty: SHEET.teeY, speedMul: 1.0, gate: 'close' });
+      }
+    } else if (sluiceTrust > 0.35) {
+      const deep = grooves.deepCells().filter(c => c.y > 14 && c.y < 29.5);
+      if (deep.length > 6) {
+        const mid = deep[Math.floor(deep.length / 2)];
+        targets.push({ kind: 'sluice', tx: mid.x * 0.5, ty: SHEET.teeY - 0.2, speedMul: 0.88, viaX: mid.x, viaY: mid.y, gate: 'open' });
+      }
+    }
   }
 
+  // Ballast class per kind: heavy writes/cuts/hits, light curls/captures/
+  // rides channels; personality adds its favourite class to plain draws.
+  const ballastFor = (kind) => {
+    if (kind === 'takeout' || kind === 'cut' || kind === 'raise' || kind === 'through') return ['heavy'];
+    if (kind === 'sluice' || kind === 'groove' || kind === 'switch') return ['light', 'standard'];
+    if (kind === 'guard') return [(skip.ballastBias ?? 0) < -0.3 ? 'standard' : 'heavy'];
+    if (kind === 'draw' && (skip.ballastBias ?? 0) > 0.5) return ['heavy'];
+    if (kind === 'draw' && (skip.ballastBias ?? 0) < -0.5) return ['light'];
+    return ['standard'];
+  };
   for (const t of targets) {
-    for (const curl of [1, -1]) {
+    for (const curl of [1, -1]) for (const ballast of ballastFor(t.kind)) {
       // Aim: solve angle so curl brings it to tx; crude but the simulation
       // judges the real result, and we keep the best simulated outcome.
+      // Ballast scales curl drift and the weight needed to die at ty.
+      const bal = ballastById(ballast);
       const dist = Math.max(4, t.ty - 0.6);
-      const curlDrift = env.ice.curl * 9.5 * curl; // metres of late curl
+      const curlDrift = env.ice.curl * 9.5 * curl * bal.curl; // metres of late curl
       const aimX = t.tx + curlDrift * 0.82;
       const angle = Math.atan2(aimX, dist);
-      const speed = drawSpeed(env, dist) * t.speedMul * (t.kind === 'guard' ? 0.985 : 1);
-      out.push({ ...t, curl, angle, speed, team });
+      const speed = drawSpeed(env, dist) * t.speedMul * Math.sqrt(bal.friction) * (t.kind === 'guard' ? 0.985 : 1);
+      out.push({ ...t, curl, angle, speed, team, ballast });
     }
   }
   return out;
@@ -113,13 +151,13 @@ export function chooseThrow(state, skip, rng) {
     const sim = simulateThrow(stones, grooves, env, cand, null, 1 / 120);
     let value = evaluatePosition(sim.stones, team, ctx) - before;
     // Personality: groove riders pay for captures; hitters for removals.
-    value += sim.audit.grooveMetres * 0.10 * skip.grooveTrust;
+    value += Math.min(sim.audit.grooveMetres, 10) * 0.10 * skip.grooveTrust;
     value += sim.audit.captures * 0.35 * skip.grooveTrust;
     value += sim.audit.removed * 0.55 * skip.aggression;
     // v2 law: deep tramline metres are worth more; junction switches and
     // groove-cuts pay by personality; riding the opponent's deep groove is
     // a steal only for skips who trust written ice.
-    value += (sim.audit.deepMetres || 0) * 0.16 * skip.grooveTrust;
+    value += Math.min(sim.audit.deepMetres || 0, 8) * 0.16 * skip.grooveTrust;
     value += (sim.audit.junctions || 0) * 0.55 * (skip.switchTrust ?? skip.grooveTrust);
     value += (sim.audit.cuts || 0) * 0.60 * (skip.cutBias ?? skip.aggression);
     value += (sim.audit.cutDepth || 0) * 0.35 * (skip.cutBias ?? skip.aggression);
@@ -129,6 +167,20 @@ export function chooseThrow(state, skip, rng) {
     if (cand.kind === 'switch') value += (skip.switchTrust ?? skip.grooveTrust) * 0.30;
     if (cand.kind === 'cut') value += (skip.cutBias ?? skip.aggression) * 0.30;
     if (cand.kind === 'through') value += skip.patience * 0.5;
+    // v3: channel metres pay by sluice trust; opening the gate to wash
+    // shallow writing is worth a little; closing against their channel
+    // pays when they own more of it. Ballast taste bends the choice.
+    const sluiceTrust = skip.sluiceTrust ?? skip.grooveTrust;
+    value += Math.min(sim.audit.channelMetres || 0, 12) * 0.20 * sluiceTrust;
+    if ((sim.audit.gatesOpened || 0) > 0 && (sim.audit.channelMetres || 0) > 1) value += 0.50 * sluiceTrust;
+    value += Math.min(sim.audit.washedCells || 0, 60) * 0.002 * sluiceTrust;
+    if (cand.kind === 'sluice') value += sluiceTrust * 0.50;
+    if (cand.kind === 'gateclose') value += sluiceTrust * 0.25;
+    const bias = skip.ballastBias ?? 0;
+    if (cand.ballast === 'heavy') value += bias * 0.18;
+    if (cand.ballast === 'light') value -= bias * 0.18;
+    if (cand.ballast === 'heavy' && (cand.kind === 'cut' || cand.kind === 'takeout')) value += 0.12;
+    if (cand.ballast === 'light' && cand.kind === 'sluice') value += 0.12;
     // Small deterministic jitter so equal lines vary by skip, not by clock.
     value += (rng() - 0.5) * 0.06;
     if (!best || value > best.value) best = { spec: cand, kind: cand.kind, value, audit: sim.audit, sim };
@@ -140,12 +192,15 @@ export function chooseThrow(state, skip, rng) {
   spec.angle += (rng() * 2 - 1) * err * 0.55;
   spec.speed *= 1 + (rng() * 2 - 1) * err;
   const why = describeChoice(best, skip);
-  return { spec, kind: best.kind, value: best.value, audit: best.audit, why, sweep: sweepPlanFor(skip, best) };
+  return { spec, kind: best.kind, value: best.value, audit: best.audit, why, sweep: sweepPlanFor(skip, best), gate: spec.gate || null, ballast: spec.ballast || 'standard' };
 }
 
 function describeChoice(best, skip) {
   const a = best.audit;
   const bits = [];
+  if ((a.gatesOpened || 0) > 0) bits.push(`opens the sluice gate (washes ${a.washedCells || 0} shallow cells)`);
+  if (best.spec && best.spec.gate === 'close') bits.push('closes the sluice gate against your channel');
+  if ((a.channelMetres || 0) > 1) bits.push(`rides the sluice channel (${a.channelMetres.toFixed(1)} m carried)`);
   if ((a.junctions || 0) > 0) bits.push('takes the junction switch onto the deeper branch');
   if ((a.cuts || 0) > 0) bits.push(`cuts your groove at hit weight (${(a.cutDepth || 0).toFixed(2)} depth severed)`);
   if ((a.deepMetres || 0) > 1.2) bits.push(`rides the deep tramline (${a.deepMetres.toFixed(1)} m deep)`);
@@ -157,7 +212,9 @@ function describeChoice(best, skip) {
   if (best.kind === 'raise') bits.push('raises its own guard');
   if (best.kind === 'through') bits.push('throws through to keep hammer');
   if (!bits.length) bits.push('draws for the count');
-  return `${skip.name} ${bits.join(', ')}`;
+  const bal = best.spec && best.spec.ballast && best.spec.ballast !== 'standard'
+    ? ` [${best.spec.ballast} ballast]` : '';
+  return `${skip.name} ${bits.join(', ')}${bal}`;
 }
 
 // AI sweeping plan: brush when the stone is slow and off the written line,
@@ -179,6 +236,7 @@ export function simulateMatch(env, skipA, skipB, rng, ends = 4, physics) {
   let grooves = new GrooveField();
   let stones = [];
   const totals = [0, 0];
+  const stats = { gatesOpened: 0, channelMetres: 0, washedCells: 0, ballast: { light: 0, standard: 0, heavy: 0 } };
   const ledger = [];
   let hammer = 1;
   for (let end = 1; end <= ends; end++) {
@@ -194,6 +252,10 @@ export function simulateMatch(env, skipA, skipB, rng, ends = 4, physics) {
       const sim = simulateThrow(stones, grooves, env, choice.spec,
         (t, st) => choice.sweep(t, st));
       stones = sim.stones; grooves = sim.grooves;
+      stats.gatesOpened += sim.audit.gatesOpened || 0;
+      stats.channelMetres += sim.audit.channelMetres || 0;
+      stats.washedCells += sim.audit.washedCells || 0;
+      stats.ballast[choice.ballast || 'standard']++;
       thrown++;
     }
     const result = score(stones);
@@ -201,5 +263,5 @@ export function simulateMatch(env, skipA, skipB, rng, ends = 4, physics) {
     const refreeze = grooves.fade(env.ice.decay);
     ledger.push({ end, team: result.team, points: result.points, totals: [...totals], refreeze });
   }
-  return { totals, ledger, winner: totals[0] === totals[1] ? -1 : (totals[0] > totals[1] ? 0 : 1) };
+  return { totals, ledger, stats, winner: totals[0] === totals[1] ? -1 : (totals[0] > totals[1] ? 0 : 1) };
 }

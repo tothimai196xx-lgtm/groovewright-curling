@@ -3,7 +3,7 @@
 // so grooves, guards and the house all read at a glance. Brass gauges,
 // tarred timber and slate — the lock-keeper's yard, not an arena.
 import { SHEET, distToButton } from './physics.js';
-import { LOCKS, SKIPS, ICE_STATES, SHOT_TYPES, CHALLENGES, PUZZLES, SETUP_COUNT } from './data.js';
+import { LOCKS, SKIPS, ICE_STATES, SHOT_TYPES, CHALLENGES, PUZZLES, CONTRACTS, BALLAST_CLASSES, ballastById, SETUP_COUNT } from './data.js';
 import { caliper } from './systems.js';
 
 export const W = 1280, H = 800;
@@ -59,6 +59,7 @@ export function drawScene(ctx, S) {
   drawTopBar(ctx, S);
   drawSheet(ctx, S);
   drawGrooves(ctx, S);
+  drawSluiceGate(ctx, S);
   drawGhost(ctx, S);
   drawPreview(ctx, S);
   drawCaliper(ctx, S);
@@ -79,8 +80,8 @@ export function drawScene(ctx, S) {
 function drawTopBar(ctx, S) {
   ctx.fillStyle = '#141f27'; ctx.fillRect(0, 0, W, 92);
   ctx.fillStyle = BRASS; ctx.fillRect(0, 92, W, 3);
-  text(ctx, 'GROOVEWRIGHT v2', 34, 32, 33, PAPER);
-  sans(ctx, 'deep grooves · junction switches · groove-cuts', 36, 66, 13.5, '#c9b98a', 'left', '600');
+  text(ctx, 'GROOVEWRIGHT v3', 34, 32, 33, PAPER);
+  sans(ctx, 'sluice gates · ballast stones · groove law', 36, 66, 13.5, '#c9b98a', 'left', '600');
   // End / hammer / score: the three facts a curling screenshot must carry.
   const cx = 700;
   sans(ctx, `END ${S.end} / ${S.endsTotal}`, cx - 235, 30, 21, '#ffffff', 'center', '800');
@@ -178,10 +179,32 @@ function drawGrooves(ctx, S) {
     ctx.lineWidth = 1.4 + c.depth * 2.2;
     ctx.beginPath(); ctx.moveTo(p.px, p.py); ctx.lineTo(q.px, q.py); ctx.stroke();
   }
+  // Sluice channel: running water in the deep tramlines, bright cyan
+  // with flow chevrons pointing down-channel toward the house.
+  if (S.grooves.sluiceOpen) {
+    for (const c of cells) {
+      if (!c.channel || c.channel <= 0.25) continue;
+      const p = toPx(c.x, c.y);
+      const q = toPx(c.x + c.dx * 0.34, c.y + c.dy * 0.34);
+      ctx.strokeStyle = 'rgba(24,160,210,0.75)';
+      ctx.lineWidth = 9 + c.channel * 5;
+      ctx.beginPath(); ctx.moveTo(p.px, p.py); ctx.lineTo(q.px, q.py); ctx.stroke();
+      ctx.strokeStyle = 'rgba(190,240,255,0.85)';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(p.px, p.py); ctx.lineTo(q.px, q.py); ctx.stroke();
+      if ((Math.round(c.x * 5) + Math.round(c.y * 5)) % 4 === 0) {
+        const ang = Math.atan2(q.py - p.py, q.px - p.px);
+        ctx.save(); ctx.translate(q.px, q.py); ctx.rotate(ang);
+        ctx.fillStyle = '#e8fbff';
+        ctx.beginPath(); ctx.moveTo(7, 0); ctx.lineTo(-4, -5); ctx.lineTo(-4, 5); ctx.closePath(); ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
   // Junction switch diamonds (thinned so crossings read, not confetti).
   for (const c of cells) {
     if (!c.junction) continue;
-    if ((Math.round(c.x * 5) + Math.round(c.y * 5)) % 3 !== 0) continue;
+    if ((Math.round(c.x * 5) + Math.round(c.y * 5)) % 5 !== 0) continue;
     const p = toPx(c.x, c.y);
     ctx.save(); ctx.translate(p.px, p.py); ctx.rotate(Math.PI / 4);
     ctx.fillStyle = '#e9b949'; ctx.strokeStyle = '#17242e'; ctx.lineWidth = 1.6;
@@ -190,9 +213,51 @@ function drawGrooves(ctx, S) {
   }
   ctx.restore();
   if (cells.length) {
-    sans(ctx, 'grooves: shallow fades · written captures · DEEP tramline grips · ◆ junction switch',
+    sans(ctx, S.grooves.sluiceOpen
+      ? 'SLUICE CHANNEL running (cyan) · deep tramline grips · ◆ junction · shallow washed away'
+      : 'grooves: shallow fades · written captures · DEEP tramline grips · ◆ junction switch',
       SHEET_RECT.x + 8, SHEET_RECT.y + SHEET_RECT.h + 22, 13.5, '#c9d4dc', 'left', '700');
   }
+}
+
+// The lock's sluice gate at the hack end: timber paddles + brass wheel.
+// Open = paddles raised, water sheet pouring onto the ice; shut = closed.
+function drawSluiceGate(ctx, S) {
+  const open = S.grooves.sluiceOpen;
+  const gx = SHEET_RECT.x + 16, gy = SHEET_RECT.y + SHEET_RECT.h / 2;
+  ctx.save();
+  // Gate frame across the sheet width at the hack end.
+  rr(ctx, gx - 13, SHEET_RECT.y + 26, 26, SHEET_RECT.h - 52, 6);
+  ctx.fillStyle = open ? 'rgba(20,88,110,0.88)' : 'rgba(92,64,38,0.92)'; ctx.fill();
+  ctx.strokeStyle = '#17242e'; ctx.lineWidth = 2.5; ctx.stroke();
+  for (let i = 0; i < 7; i++) {
+    const yy = SHEET_RECT.y + 52 + i * ((SHEET_RECT.h - 104) / 6);
+    ctx.strokeStyle = open ? 'rgba(190,240,255,0.8)' : 'rgba(244,236,217,0.45)';
+    ctx.lineWidth = open ? 4 : 2.5;
+    ctx.beginPath(); ctx.moveTo(gx - 9, yy); ctx.lineTo(gx + 9, yy); ctx.stroke();
+    if (open) { // water jets spilling onto the sheet
+      ctx.strokeStyle = 'rgba(24,160,210,0.55)'; ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.moveTo(gx + 13, yy); ctx.lineTo(gx + 52, yy + (yy < gy ? 7 : -7)); ctx.stroke();
+    }
+  }
+  // Brass gate wheel.
+  ctx.beginPath(); ctx.arc(gx, gy, 21, 0, Math.PI * 2);
+  ctx.fillStyle = '#b8862e'; ctx.fill(); ctx.strokeStyle = '#17242e'; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.beginPath(); ctx.arc(gx, gy, 13, 0, Math.PI * 2);
+  ctx.fillStyle = open ? '#18a0d2' : '#f4ecd9'; ctx.fill(); ctx.stroke();
+  ctx.strokeStyle = '#17242e'; ctx.lineWidth = 3;
+  for (let i = 0; i < 4; i++) {
+    const a = S.time * (open ? 1.6 : 0) + i * Math.PI / 2 + 0.4;
+    ctx.beginPath(); ctx.moveTo(gx, gy);
+    ctx.lineTo(gx + Math.cos(a) * 19, gy + Math.sin(a) * 19); ctx.stroke();
+  }
+  ctx.font = "900 13px 'Segoe UI', Arial, sans-serif"; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.strokeStyle = 'rgba(244,236,217,0.95)'; ctx.lineWidth = 4;
+  const label = open ? `SLUICE GATE OPEN · flow ${S.lock.sluice.toFixed(2)}` : 'SLUICE GATE SHUT [G]';
+  ctx.strokeText(label, gx + 26, SHEET_RECT.y + 34);
+  ctx.fillStyle = open ? '#0b6b82' : '#5a3a1a';
+  ctx.fillText(label, gx + 26, SHEET_RECT.y + 34);
+  ctx.restore();
 }
 
 // Ghost / what-if replay: the no-sweep line (or last throw) in cyan dashes.
@@ -272,7 +337,8 @@ function drawStones(ctx, S) {
   const sorted = [...S.stones].filter(s => s.live).sort((a, b) => a.y - b.y);
   for (const s of sorted) {
     const p = toPx(s.x, s.y);
-    const r = 17;
+    const bal = ballastById(s.ballast);
+    const r = s.ballast === 'heavy' ? 19.5 : s.ballast === 'light' ? 14.5 : 17;
     ctx.beginPath(); ctx.ellipse(p.px + 3, p.py + 5, r, r * 0.82, 0, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(20,35,45,0.30)'; ctx.fill();
     const body = ctx.createRadialGradient(p.px - 6, p.py - 7, 3, p.px, p.py, r + 2);
@@ -296,6 +362,12 @@ function drawStones(ctx, S) {
       ctx.beginPath(); ctx.arc(p.px, p.py, r + 5, 0, Math.PI * 2);
       ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 2.5; ctx.stroke();
     }
+    // Ballast badge: L light / S standard / H heavy, on every stone.
+    ctx.beginPath(); ctx.arc(p.px + r * 0.78, p.py - r * 0.78, 9, 0, Math.PI * 2);
+    ctx.fillStyle = s.ballast === 'heavy' ? '#3a2c14' : s.ballast === 'light' ? '#e8fbff' : '#f4ecd9';
+    ctx.fill(); ctx.strokeStyle = '#17242e'; ctx.lineWidth = 1.8; ctx.stroke();
+    sans(ctx, bal.badge, p.px + r * 0.78, p.py - r * 0.78 + 0.5, 11.5,
+      s.ballast === 'heavy' ? '#f2d98c' : '#17242e', 'center', '900');
   }
   // Distance readout for shot stone.
   const inHouseStones = S.stones.filter(s => s.live && distToButton(s) <= SHEET.houseR + SHEET.stoneR)
@@ -377,25 +449,41 @@ function drawRightPanel(ctx, S) {
     meter(ctx, x + 18, y, w - 36, 'AGGRESSION', S.skip.aggression, '#c8402a', ''); y += 30;
     meter(ctx, x + 18, y, w - 36, 'BRUSHES', S.skip.sweepSkill, '#3f6b35', ''); y += 30;
   }
-  y = Math.max(y, 398);
-  ctx.fillStyle = '#d8c9a3'; ctx.fillRect(x + 16, y, w - 32, 2); y += 18;
+  y = Math.max(y, 386);
+  ctx.fillStyle = '#d8c9a3'; ctx.fillRect(x + 16, y, w - 32, 2); y += 16;
+  // v3 sluice gate status + ballast selector chips.
+  const gateOpen = S.grooves.sluiceOpen;
+  sans(ctx, gateOpen ? `SLUICE GATE: OPEN · flow ${S.lock.sluice.toFixed(2)} · channel ${S.channelMetres[0].toFixed(1)}–${S.channelMetres[1].toFixed(1)} m`
+    : `SLUICE GATE: SHUT [G] · gates opened ${S.gatesOpened[0]}–${S.gatesOpened[1]}`,
+    x + 18, y, 12.5, gateOpen ? '#0b6b82' : '#5a3a1a', 'left', '900'); y += 17;
+  sans(ctx, 'BALLAST [B]:', x + 18, y, 12, INK, 'left', '900');
+  BALLAST_CLASSES.forEach((b, i) => {
+    const cx0 = x + 108 + i * 78;
+    rr(ctx, cx0, y - 10, 70, 20, 6);
+    ctx.fillStyle = S.ballast === b.id ? (b.id === 'heavy' ? '#3a2c14' : b.id === 'light' ? '#18a0d2' : '#c8402a') : '#e6dcc0';
+    ctx.fill(); ctx.strokeStyle = '#8a7a52'; ctx.lineWidth = 1.4; ctx.stroke();
+    sans(ctx, `${b.badge} ${b.name}`, cx0 + 35, y + 0.5, 11.5,
+      S.ballast === b.id ? '#ffffff' : INK, 'center', '900');
+  });
+  y += 18;
   // Called-shot contract + caliper/ghost readouts (v2 ledger layer).
   if (S.contract) {
     sans(ctx, `CONTRACT: ${S.contract.name} — call ${S.contract.shot}, +${S.contract.bonus} pts`,
-      x + 18, y, 13, '#8f2a1a', 'left', '900'); y += 19;
+      x + 18, y, 13, '#8f2a1a', 'left', '900'); y += 16;
   }
   if (S.puzzle) {
-    sans(ctx, `PUZZLE ${S.puzzle.id}: ${S.puzzle.name} — one throw`, x + 18, y, 12.5, '#173a73', 'left', '900'); y += 19;
+    sans(ctx, `PUZZLE ${S.puzzle.id}: ${S.puzzle.name} — one throw`, x + 18, y, 12.5, '#173a73', 'left', '900'); y += 16;
   }
   const cal = caliper(S.stones);
   sans(ctx, cal.length ? `CALIPER shot ${cal[0].cm} cm${cal[1] ? ` · next ${cal[1].cm} cm` : ''}`
     : 'CALIPER: house empty', x + 18, y, 12.5, INK, 'left', '800'); y += 8;
-  drawHouseZoom(ctx, S, x + 18, y, 150, 76);
-  sans(ctx, `${LOCKS.length} locks · ${SKIPS.length} skips`, x + 182, y + 14, 13.5, INK, 'left', '800');
-  sans(ctx, `${CHALLENGES.length} named shots`, x + 182, y + 32, 13.5, INK, 'left', '800');
-  sans(ctx, `${ICE_STATES.length} ice · ${SHOT_TYPES.length} shot types`, x + 182, y + 50, 13.5, INK, 'left', '800');
-  sans(ctx, `${SETUP_COUNT.toLocaleString('en-US')} setups`, x + 182, y + 68, 14.5, '#8f2a1a', 'left', '900');
-  y += 86;
+  drawHouseZoom(ctx, S, x + 18, y, 150, 58);
+  sans(ctx, `${LOCKS.length} locks · ${SKIPS.length} skips`, x + 182, y + 7, 12.5, INK, 'left', '800');
+  sans(ctx, `${CHALLENGES.length} named shots`, x + 182, y + 18, 12.5, INK, 'left', '800');
+  sans(ctx, `${CONTRACTS.length} contracts · ${PUZZLES.length} puzzles`, x + 182, y + 29, 12.5, INK, 'left', '800');
+  sans(ctx, `${ICE_STATES.length} ice · ${SHOT_TYPES.length} shot types`, x + 182, y + 40, 12.5, INK, 'left', '800');
+  sans(ctx, `${SETUP_COUNT.toLocaleString('en-US')} setups`, x + 182, y + 52, 14, '#8f2a1a', 'left', '900');
+  y += 66;
   sans(ctx, S.message || '', x + 18, y, 13.5, '#8f2a1a', 'left', '800');
 }
 
@@ -435,7 +523,7 @@ function drawAuditStrip(ctx, S) {
   ctx.strokeStyle = BRASS; ctx.lineWidth = 2.5; ctx.stroke();
   sans(ctx, 'AUDIT — why the last stone stopped where it did', 54, 672, 14, '#e9d9a8', 'left', '900');
   const lines = S.auditLines.slice(-3);
-  lines.forEach((line, i) => sans(ctx, line, 54, 698 + i * 24, 16.5, '#f4ecd9', 'left', i === lines.length - 1 ? '800' : '600'));
+  lines.forEach((line, i) => sans(ctx, line, 54, 694 + i * 23, 16, '#f4ecd9', 'left', i === lines.length - 1 ? '800' : '600'));
   if (!lines.length) sans(ctx, 'No stone thrown yet. The first writing is yours.', 54, 698, 16, '#c9d4dc', 'left', '600');
   sans(ctx, S.controlsHint, 1234, 758, 13, '#8fa3b0', 'right', '700');
 }
@@ -451,18 +539,19 @@ function drawMenu(ctx, S) {
   panel(ctx, 70, 128, 760, 470, 'GROOVEWRIGHT');
   sans(ctx, 'Curling on the frozen canal locks, where the ice remembers.', 450, 196, 18, '#5a4a2a', 'center', '700');
   const lines = [
-    'Every stone carves a GROOVE with a depth tier: shallow fades,',
-    'written captures, DEEP tramline grips. Crossings become JUNCTION',
-    'SWITCHES; hit weight CUTS their groove; shallow writing REFREEZES',
-    'shut between ends; the reshape brush BENDS a line instead of erasing.',
-    '',
+    'Every stone carves a GROOVE: shallow fades, written captures,',
+    'DEEP tramline grips. Crossings become JUNCTION SWITCHES; hit',
+    'weight CUTS their groove; shallow writing REFREEZES shut.',
+    'Open the SLUICE GATE (G) and deep tramlines run as a CHANNEL',
+    'that carries your stone; pick BALLAST (B): light curls and',
+    'captures, heavy carves a trench and shrugs capture off.',
     `${LOCKS.length} canal locks · ${SKIPS.length} named skips · ${CHALLENGES.length} named shots · ${ICE_STATES.length} ice states`,
-    `${SHOT_TYPES.length} shot types · ${SETUP_COUNT.toLocaleString('en-US')} setups · contracts, ghost, caliper, puzzles, 2P`,
+    `${SHOT_TYPES.length} shot types · ${SETUP_COUNT.toLocaleString('en-US')} setups · ${CONTRACTS.length} contracts · ${PUZZLES.length} puzzles · 2P`,
   ];
   lines.forEach((l, i) => sans(ctx, l, 450, 232 + i * 27, 17, INK, 'center', i > 4 ? '800' : '600'));
   sans(ctx, `Lock: ${S.lock.name}   ·   Ice: ${S.ice.name}   ·   Skip: ${S.skip.name} (${S.skip.rating})`, 450, 446, 16, '#173a73', 'center', '900');
-  sans(ctx, 'Keys: 1-8 shot type · Q/E turn · arrows aim/weight · SPACE throw & sweep', 450, 476, 14.5, '#5a4a2a', 'center', '700');
-  sans(ctx, 'R reshape brush · V ghost · P puzzles · 2 hotseat · M menu · T tournament · H shots', 450, 502, 14.5, '#5a4a2a', 'center', '700');
+  sans(ctx, 'Keys: 1-0 shot type · Q/E turn · G sluice gate · B ballast · SPACE throw & sweep', 450, 476, 14.5, '#5a4a2a', 'center', '700');
+  sans(ctx, 'R reshape brush · V ghost · P puzzles · X hotseat · M menu · T tournament · H shots', 450, 502, 14.5, '#5a4a2a', 'center', '700');
 }
 
 function drawBracket(ctx, S) {
@@ -502,7 +591,7 @@ function drawCareer(ctx, S) {
 
 function drawChallenges(ctx, S) {
   ctx.fillStyle = 'rgba(10,18,24,0.60)'; ctx.fillRect(0, 95, 900, 540);
-  panel(ctx, 60, 118, 780, 500, '96 Named Shots — the lock-house wall');
+  panel(ctx, 60, 118, 780, 500, `${CHALLENGES.length} Named Shots — the lock-house wall`);
   CHALLENGES.slice(S.challengePage * 16, S.challengePage * 16 + 16).forEach((ch, i) => {
     const col = i % 2, row = Math.floor(i / 2);
     const x = 105 + col * 385, y = 212 + row * 46;
@@ -512,13 +601,13 @@ function drawChallenges(ctx, S) {
     sans(ctx, `${ch.id}. ${ch.name}`, x + 12, y - 4, 14.5, INK, 'left', '900');
     sans(ctx, `${ch.goal} · par ${ch.par}${done ? ' · DONE' : ''}`, x + 12, y + 13, 12, '#5a4a2a', 'left', '600');
   });
-  sans(ctx, `Page ${S.challengePage + 1} / 6 · click a shot to play it · ${S.challengesDone.length}/96 chalked off`, 450, 592, 15, '#5a4a2a', 'center', '800');
+  sans(ctx, `Page ${S.challengePage + 1} / 8 · click a shot to play it · ${S.challengesDone.length}/${CHALLENGES.length} chalked off`, 450, 592, 15, '#5a4a2a', 'center', '800');
 }
 
 function drawPuzzles(ctx, S) {
   ctx.fillStyle = 'rgba(10,18,24,0.60)'; ctx.fillRect(0, 95, 900, 540);
-  panel(ctx, 60, 118, 780, 500, '24 Puzzle Problems — one throw');
-  PUZZLES.slice(0, 16).forEach((pz, i) => {
+  panel(ctx, 60, 118, 780, 500, `${PUZZLES.length} Puzzle Problems — one throw`);
+  PUZZLES.slice((S.puzzlePage || 0) * 16, (S.puzzlePage || 0) * 16 + 16).forEach((pz, i) => {
     const col = i % 2, row = Math.floor(i / 2);
     const x = 105 + col * 385, y = 212 + row * 46;
     rr(ctx, x, y - 18, 365, 40, 8); ctx.fillStyle = '#ffffff'; ctx.fill();
@@ -526,7 +615,7 @@ function drawPuzzles(ctx, S) {
     sans(ctx, `${pz.id}. ${pz.name} (${pz.shot})`, x + 12, y - 4, 14.5, INK, 'left', '900');
     sans(ctx, pz.goal, x + 12, y + 13, 12, '#5a4a2a', 'left', '600');
   });
-  sans(ctx, 'Click a problem to set the position · one throw to solve it', 450, 592, 15, '#5a4a2a', 'center', '800');
+  sans(ctx, `Page ${(S.puzzlePage || 0) + 1} / 3 · click a problem to set the position · one throw to solve it`, 450, 592, 15, '#5a4a2a', 'center', '800');
 }
 
 function drawEndCard(ctx, S) {

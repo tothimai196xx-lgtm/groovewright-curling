@@ -1,8 +1,10 @@
-// GROOVEWRIGHT v2 self-test: deterministic physics, groove tiers, junction
-// switch, groove-cut, refreeze, reshape, contracts, caliper, ghost, puzzle,
-// hotseat, house scoring, free-guard zone, and a full AI-vs-AI match.
+// GROOVEWRIGHT v3 self-test: deterministic physics, groove tiers, junction
+// switch, groove-cut, refreeze, reshape, sluice gates (channel carry + wash),
+// ballast classes (carve/curl/capture/collision), contracts, caliper, ghost,
+// puzzle, hotseat, house scoring, free-guard zone, AI gate/ballast choices,
+// and a full AI-vs-AI match.
 // Run: node test/selftest.mjs
-import { LOCKS, SKIPS, ICE_STATES, SHOT_TYPES, CHALLENGES, CONTRACTS, PUZZLES, SETUP_COUNT, makeRng } from '../game/src/data.js';
+import { LOCKS, SKIPS, ICE_STATES, SHOT_TYPES, CHALLENGES, CONTRACTS, PUZZLES, BALLAST_CLASSES, SETUP_COUNT, makeRng } from '../game/src/data.js';
 import * as P from '../game/src/physics.js';
 import { simulateMatch, chooseThrow } from '../game/src/ai.js';
 import { contractForEnd, evaluateContract, caliper, ghostDelta, judgePuzzle, nextTurnHotseat } from '../game/src/systems.js';
@@ -16,15 +18,26 @@ const env = { lock: LOCKS[0], ice: ICE_STATES[1] };
 const draw = P.drawSpeed(env, P.SHEET.teeY - 0.6);
 
 console.log('content counts');
-check('18 locks / 36 skips / 96 shots / 12 ice / 8 shot types',
-  LOCKS.length === 18 && SKIPS.length === 36 && CHALLENGES.length === 96 &&
-  ICE_STATES.length === 12 && SHOT_TYPES.length === 8);
-check('62,208 setups', SETUP_COUNT === 62208, String(SETUP_COUNT));
-check('24 contracts / 24 puzzles, names unique',
-  CONTRACTS.length === 24 && PUZZLES.length === 24 &&
-  new Set(CHALLENGES.map(c => c.name)).size === 96 &&
-  new Set(SKIPS.map(s => s.name)).size === 36 &&
-  new Set(LOCKS.map(l => l.id)).size === 18);
+check('24 locks / 48 skips / 128 shots / 16 ice / 10 shot types',
+  LOCKS.length === 24 && SKIPS.length === 48 && CHALLENGES.length === 128 &&
+  ICE_STATES.length === 16 && SHOT_TYPES.length === 10);
+check('184,320 setups = 24 x 48 x 16 x 10', SETUP_COUNT === 184320, String(SETUP_COUNT));
+check('36 contracts / 36 puzzles, names unique',
+  CONTRACTS.length === 36 && PUZZLES.length === 36 &&
+  new Set(CHALLENGES.map(c => c.name)).size === 128 &&
+  new Set(SKIPS.map(s => s.name)).size === 48 &&
+  new Set(LOCKS.map(l => l.id)).size === 24 &&
+  new Set(CONTRACTS.map(c => c.name)).size === 36 &&
+  new Set(PUZZLES.map(c => c.name)).size === 36);
+check('every lock has a sluice gate flow, shot types include sluice + ballast',
+  LOCKS.every(l => l.sluice > 0) &&
+  SHOT_TYPES.some(t => t.id === 'sluice') && SHOT_TYPES.some(t => t.id === 'ballast'));
+check('3 ballast classes, mass/carve/curl ordered',
+  BALLAST_CLASSES.length === 3 &&
+  BALLAST_CLASSES[0].mass < BALLAST_CLASSES[1].mass && BALLAST_CLASSES[1].mass < BALLAST_CLASSES[2].mass &&
+  BALLAST_CLASSES[2].carve > BALLAST_CLASSES[0].carve &&
+  BALLAST_CLASSES[0].curl > BALLAST_CLASSES[2].curl &&
+  BALLAST_CLASSES[0].capture > BALLAST_CLASSES[2].capture);
 
 console.log('deterministic physics');
 const spec = { team: 0, angle: 0.01, speed: draw, curl: 1 };
@@ -148,12 +161,134 @@ check('hotseat alternates, hammer throws second',
   nextTurnHotseat(0, 0) === 1 && nextTurnHotseat(1, 0) === 0 &&
   nextTurnHotseat(15, 0) === 0 && nextTurnHotseat(16, 0) === -1);
 
+console.log('v3 sluice gates: channel, wash, carry, close');
+// Deep tramline + shallow writing, then flood the gate.
+const sluiceField = new P.GrooveField();
+for (let y = 14; y <= 30; y += 0.2) for (let i = 0; i < 3; i++) sluiceField.carve(0, y, 0, 1, 0.5, 0);
+sluiceField.carve(-1.2, 24, 0, 1, 0.28, 1); // shallow opponent writing
+const shallowBefore = sluiceField.sample(-1.2, 24).depth;
+const flood = sluiceField.openSluice(1.25);
+check('opening the gate turns deep tramlines into a channel',
+  flood.opened && flood.channelCells > 20 && sluiceField.sluiceOpen && sluiceField.channelCells().length > 20,
+  `channelCells=${flood.channelCells} channelMetres=${flood.channelMetres.toFixed(1)}`);
+check('flood washes shallow writing away',
+  shallowBefore > 0.1 && sluiceField.sample(-1.2, 24).depth === 0 && flood.washed > 0,
+  `shallow ${shallowBefore.toFixed(2)} -> 0, washed=${flood.washed}`);
+check('re-opening an open gate is a no-op', sluiceField.openSluice(1.25).opened === false &&
+  sluiceField.gatesOpened === 1);
+// Channel carry: a slow stone placed in the channel is accelerated and
+// carried farther than its gate-shut twin; light ballast carried furthest.
+function placedInChannel(ballast, open) {
+  const f = new P.GrooveField();
+  for (let y = 14; y <= 30; y += 0.2) for (let i = 0; i < 3; i++) f.carve(0, y, 0, 1, 0.5, 0);
+  if (open) f.openSluice(1.25);
+  const st = P.makeStone(0, 0, 18, ballast);
+  st.thrown = true; st._primary = true; st.vy = 0.7; st.spin = 0;
+  const audit = { captures: 0, grooveMetres: 0, collisions: 0, removed: 0, sweepMetres: 0, erased: 0 };
+  for (let i = 0; i < 480; i++) P.stepPhysics([st], f, env, 1 / 240, null, audit);
+  return { y: st.y, sp: Math.hypot(st.vx, st.vy), channelMetres: audit.channelMetres || 0 };
+}
+const shutTwin = placedInChannel('light', false);
+const openLight = placedInChannel('light', true);
+const openHeavy = placedInChannel('heavy', true);
+check('channel carries a slow stone farther than gate-shut twin',
+  openLight.y > shutTwin.y + 0.4 && openLight.channelMetres > 1,
+  `open y=${openLight.y.toFixed(2)} vs shut y=${shutTwin.y.toFixed(2)}, channelMetres=${openLight.channelMetres.toFixed(1)}`);
+check('light ballast is carried farther than heavy in the channel',
+  openLight.y > openHeavy.y, `light y=${openLight.y.toFixed(2)} heavy y=${openHeavy.y.toFixed(2)}`);
+const drained = sluiceField.closeSluice();
+check('closing the gate drains the channel',
+  drained.closed && !sluiceField.sluiceOpen && sluiceField.channelCells().length === 0);
+// Full throw with gate declared: audit records gatesOpened + channel metres.
+let deepLine = new P.GrooveField();
+for (let i = 0; i < 3; i++) {
+  const r = P.simulateThrow([], deepLine, env, { team: 0, angle: 0.01, speed: draw, curl: 1, ballast: 'heavy' }, null);
+  deepLine = r.grooves;
+}
+const channelThrow = P.simulateThrow([], deepLine, env,
+  { team: 0, angle: 0.01, speed: draw * 0.92, curl: 1, ballast: 'light', gate: 'open' }, null);
+check('sluice throw audit: gate opened + channel metres',
+  channelThrow.audit.gatesOpened === 1 && channelThrow.audit.channelMetres > 1 &&
+  channelThrow.audit.ballast === 'light',
+  `channelMetres=${channelThrow.audit.channelMetres.toFixed(1)} washed=${channelThrow.audit.washedCells}`);
+
+console.log('v3 ballast classes: carve, curl, capture, collision');
+const ballastRuns = {};
+for (const bal of ['light', 'standard', 'heavy']) {
+  ballastRuns[bal] = P.simulateThrow([], new P.GrooveField(), env,
+    { team: 0, angle: 0.01, speed: draw, curl: 1, ballast: bal }, null);
+}
+check('heavy ballast carves deeper than standard and light',
+  ballastRuns.heavy.grooves.maxDepth > ballastRuns.standard.grooves.maxDepth &&
+  ballastRuns.standard.grooves.maxDepth > ballastRuns.light.grooves.maxDepth,
+  `heavy=${ballastRuns.heavy.grooves.maxDepth.toFixed(2)} standard=${ballastRuns.standard.grooves.maxDepth.toFixed(2)} light=${ballastRuns.light.grooves.maxDepth.toFixed(2)}`);
+check('light ballast curls more than heavy',
+  Math.abs(ballastRuns.light.stone.x) > Math.abs(ballastRuns.heavy.stone.x) + 0.3,
+  `light x=${ballastRuns.light.stone.x.toFixed(2)} heavy x=${ballastRuns.heavy.stone.x.toFixed(2)}`);
+check('stone carries its ballast class and mass',
+  ballastRuns.heavy.stone.ballast === 'heavy' && ballastRuns.heavy.stone.mass > 1 &&
+  ballastRuns.light.stone.mass < 1 && ballastRuns.heavy.audit.ballast === 'heavy');
+// Capture steering: stone entering a written groove at an angle — light
+// is steered onto the line, heavy shrugs the capture off.
+function captureSteer(ballast) {
+  const f = new P.GrooveField();
+  for (let y = 14; y <= 30; y += 0.2) for (let i = 0; i < 2; i++) f.carve(0, y, 0, 1, 0.45, 0);
+  const st = P.makeStone(0, -0.15, 18, ballast);
+  st.thrown = true; st._primary = true; st.vx = 0.25; st.vy = 1.1; st.spin = 0;
+  const audit = { captures: 0, grooveMetres: 0, collisions: 0, removed: 0, sweepMetres: 0, erased: 0 };
+  for (let i = 0; i < 360; i++) P.stepPhysics([st], f, env, 1 / 240, null, audit);
+  return st;
+}
+const steerLight = captureSteer('light'), steerHeavy = captureSteer('heavy');
+check('light ballast captures/steers, heavy shrugs capture off',
+  Math.abs(steerLight.vx) < Math.abs(steerHeavy.vx) * 0.5,
+  `light vx=${steerLight.vx.toFixed(3)} heavy vx=${steerHeavy.vx.toFixed(3)}`);
+// Collision momentum: heavy shooter drives the target farther than light.
+function driveTarget(ballast) {
+  const tgt = P.makeStone(1, 0, P.SHEET.teeY); tgt.thrown = true;
+  const r = P.simulateThrow([tgt], new P.GrooveField(), env,
+    { team: 0, angle: 0, speed: draw * 1.05, curl: 0, ballast }, null);
+  const after = r.stones.find(s => s.id === tgt.id);
+  return P.distToButton(after); // dead past the back line still measures farther
+}
+check('heavy ballast drives a target stone farther than light',
+  driveTarget('heavy') > driveTarget('light'),
+  `heavy target ${driveTarget('heavy').toFixed(2)} m vs light ${driveTarget('light').toFixed(2)} m from button`);
+
+console.log('v3 contracts + puzzle: sluice and ballast conditions');
+const sluiceContract = evaluateContract(
+  { name: 'Sluice Contract', shot: 'sluice', condition: 'channel', bonus: 3 },
+  'sluice', { channelMetres: 4.2, gatesOpened: 1, washedCells: 30 }, [stoneAt(0, 0.2, 30)], 0, { team: -1, points: 0 });
+const sluiceWrongCall = evaluateContract(
+  { name: 'Sluice Contract', shot: 'sluice', condition: 'channel', bonus: 3 },
+  'draw', { channelMetres: 4.2 }, [stoneAt(0, 0.2, 30)], 0, { team: -1, points: 0 });
+check('sluice contract pays on channel ride, honest call only',
+  sluiceContract.made && sluiceContract.bonus === 3 && !sluiceWrongCall.made, sluiceContract.reason);
+const heavyContract = evaluateContract(
+  { name: 'Heavy Contract', shot: 'ballast', condition: 'heavyCount', bonus: 3 },
+  'ballast', { ballast: 'heavy' }, [stoneAt(0, 0.2, 30)], 0, { team: -1, points: 0 });
+const lightHeavyContract = evaluateContract(
+  { name: 'Heavy Contract', shot: 'ballast', condition: 'heavyCount', bonus: 3 },
+  'ballast', { ballast: 'light' }, [stoneAt(0, 0.2, 30)], 0, { team: -1, points: 0 });
+check('ballast contract pays only for the named class',
+  heavyContract.made && !lightHeavyContract.made, heavyContract.reason);
+const sluicePuzzle = judgePuzzle(
+  { name: 'Open Gate Problem', goal: 'ride the channel', shot: 'sluice' },
+  [stoneAt(0, 0.05, 30), stoneAt(1, 0.4, 30)], { channelMetres: 3.5 });
+check('sluice puzzle judged solved on channel + count', sluicePuzzle.solved, sluicePuzzle.reason);
+
 console.log('AI completes a match');
 const t0 = Date.now();
 const match = simulateMatch(env, SKIPS[11], SKIPS[7], makeRng(99), 4, P);
 check('AI vs AI 4 ends completes with a ledger',
   match.ledger.length === 4 && match.totals[0] + match.totals[1] >= 0,
   `totals ${match.totals[0]}–${match.totals[1]} in ${Date.now() - t0} ms`);
+check('AI works the sluice gate in a real match',
+  match.stats.gatesOpened >= 1 && match.stats.channelMetres > 0,
+  `gatesOpened=${match.stats.gatesOpened} channelMetres=${match.stats.channelMetres.toFixed(1)} washed=${match.stats.washedCells}`);
+check('AI picks a ballast class for every throw',
+  match.stats.ballast.light + match.stats.ballast.standard + match.stats.ballast.heavy === 64,
+  JSON.stringify(match.stats.ballast));
 const choice = chooseThrow(
   { stones: [stoneAt(0, 0.1, 30)], grooves: r1.grooves, env, team: 1, thrownCount: 9, stonesLeft: 3, hammerTeam: 1 },
   SKIPS[8], makeRng(7));
