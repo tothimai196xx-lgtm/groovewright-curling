@@ -1,10 +1,16 @@
-// GROOVEWRIGHT content: the frozen canal locks, the skips who keep them,
+// GROOVEWRIGHT v2 content: the frozen canal locks, the skips who keep them,
 // the ice states a lock-keeper reads at dawn, and the named shots chalked
 // on every lock-house wall. Everything here is real, playable content:
 // each lock changes the sheet, each skip changes the AI, each ice state
 // changes friction / curl / groove-carving, each shot is a challenge.
+// v2 deepens the verb into named law: grooves have depth tiers (shallow /
+// written / deep tramline), crossing grooves form junction switches,
+// hit-weight stones cut and steal an opponent's groove, shallow writing
+// refreezes shut between ends, and a reshape brush bends a groove instead
+// of erasing it. Called-shot contracts, ghost replay, house zoom + caliper,
+// puzzle problems and 2P hotseat sit on top of that law.
 
-// 12 canal locks. width = playable half-width in metres (narrow locks punish
+// 18 canal locks. width = playable half-width in metres (narrow locks punish
 // wide draws), fall = cross-slope drift, pebble = surface roughness,
 // carve = how deep a stone writes its groove, tint = ice colour family.
 export const LOCKS = [
@@ -20,9 +26,15 @@ export const LOCKS = [
   { id: 'juniper',  name: 'Juniper Pound',       keeper: 'L. Juniper', width: 2.42, fall: 0.01, pebble: 0.96, carve: 0.90, tint: '#ddeee8', trim: '#3f6b35', note: 'Pound between two locks, sheltered and glassy.' },
   { id: 'kiln',     name: 'Kiln Yard Lock',      keeper: 'B. Kiln',    width: 2.32, fall: -0.01, pebble: 1.10, carve: 1.18, tint: '#e8e4da', trim: '#9a4a1f', note: 'Kiln heat thins the far end. Weight dies late here.' },
   { id: 'lark',     name: 'Larkspur Flight',     keeper: 'W. Lark',    width: 2.38, fall: 0.00, pebble: 1.00, carve: 1.00, tint: '#e2eaf6', trim: '#7a2e4d', note: 'The flight final is played here, under the brass gauge.' },
+  { id: 'marlow',   name: 'Marlow Pound',        keeper: 'O. Marlow',  width: 2.28, fall: 0.02, pebble: 1.09, carve: 1.22, tint: '#dbe7dd', trim: '#445c2e', note: 'Old pound, old grudges. Junctions form where grudges cross.' },
+  { id: 'varga',    name: 'Varga Basin',         keeper: 'I. Varga',   width: 2.44, fall: -0.02, pebble: 0.97, carve: 1.08, tint: '#e7e3f0', trim: '#4a3a6b', note: 'Wide basin built for the freeze. Deep lines survive refreeze.' },
+  { id: 'reed',     name: 'Reedbed Cut',         keeper: 'H. Reed',    width: 2.18, fall: 0.01, pebble: 1.13, carve: 1.28, tint: '#ddebd8', trim: '#37543a', note: 'Reeds lean over both banks. Blank it, or be blanked.' },
+  { id: 'sloot',    name: 'Sloot Gates',         keeper: 'P. Sloot',   width: 2.34, fall: -0.01, pebble: 1.03, carve: 1.14, tint: '#d8e9ef', trim: '#2c5a6e', note: 'Twin gates, twin lines. The switch decides which one you ride.' },
+  { id: 'wold',     name: 'Wold Reach',          keeper: 'C. Wold',    width: 2.48, fall: 0.03, pebble: 0.95, carve: 0.92, tint: '#e9ecd9', trim: '#6b5a24', note: 'Open reach, hard fall. Hit weight cuts grooves clean here.' },
+  { id: 'ostrov',   name: 'Ostrov Lock',         keeper: 'M. Ostrov',  width: 2.24, fall: -0.03, pebble: 1.07, carve: 1.32, tint: '#d2e2f2', trim: '#24365e', note: 'Mirror ice. She erases your groove and writes her own over it.' },
 ];
 
-// 8 ice states. friction = base deceleration (m/s^2), curl = lateral
+// 12 ice states. friction = base deceleration (m/s^2), curl = lateral
 // acceleration scale, carve = groove depth multiplier, sweep = how much
 // brushing cuts friction, decay = groove fade per end.
 export const ICE_STATES = [
@@ -34,9 +46,13 @@ export const ICE_STATES = [
   { id: 'ridged',   name: 'Ridged freeze',   friction: 0.255, curl: 0.085, carve: 1.45, sweep: 0.66, decay: 0.85, blurb: 'Wind ridges lock every groove in like tramlines.' },
   { id: 'dusted',   name: 'Ash-dusted',      friction: 0.238, curl: 0.070, carve: 1.05, sweep: 0.75, decay: 0.60, blurb: 'Fine ash shows every groove in grey. Read the sheet.' },
   { id: 'black',    name: 'Black lock ice',  friction: 0.210, curl: 0.100, carve: 0.90, sweep: 0.50, decay: 0.75, blurb: 'Clear ice over deep water. The biggest curl on the cut.' },
+  { id: 'tramline', name: 'Tramline freeze', friction: 0.242, curl: 0.062, carve: 1.60, sweep: 0.58, decay: 0.90, blurb: 'Grooves go deep fast and refreeze barely touches them.' },
+  { id: 'junction', name: 'Junction ice',    friction: 0.228, curl: 0.080, carve: 1.35, sweep: 0.68, decay: 0.82, blurb: 'Crossing lines lock into switches. Choose your branch.' },
+  { id: 'thawcut',  name: 'Thaw-cut surface', friction: 0.205, curl: 0.088, carve: 0.78, sweep: 0.46, decay: 0.48, blurb: 'Soft top layer: hit weight severs grooves, shallow writing melts.' },
+  { id: 'refreeze', name: 'Hard refreeze',   friction: 0.218, curl: 0.068, carve: 1.12, sweep: 0.64, decay: 0.38, blurb: 'A cold snap between ends closes every shallow groove shut.' },
 ];
 
-// 6 shot types the player (and AI) can call. Each biases the suggested
+// 8 shot types the player (and AI) can call. Each biases the suggested
 // weight/curl and the audit language; physics stays the same underneath.
 export const SHOT_TYPES = [
   { id: 'draw',    name: 'Draw',       weight: 1.00, curl: 1.0, blurb: 'Slide it into the house and let it die on the button.' },
@@ -45,11 +61,15 @@ export const SHOT_TYPES = [
   { id: 'freeze',  name: 'Freeze',     weight: 1.02, curl: 0.9, blurb: 'Come to rest touching their stone. Steal the count.' },
   { id: 'raise',   name: 'Raise',      weight: 1.18, curl: 0.6, blurb: 'Bump your own guard into the house. Two stones, one throw.' },
   { id: 'groove',  name: 'Groove-ride', weight: 0.97, curl: 0.5, blurb: 'Drop into a written groove and let the ice steer you home.' },
+  { id: 'switch',  name: 'Junction switch', weight: 0.99, curl: 0.45, blurb: 'Enter a crossing and take the deeper branch at the switch.' },
+  { id: 'cut',     name: 'Groove-cut',  weight: 1.38, curl: 0.30, blurb: 'Hit weight across their groove: sever it, steal the line.' },
 ];
 
-// 24 named skips. Personality drives the simulating AI: aggression (take-out
+// 36 named skips. Personality drives the simulating AI: aggression (take-out
 // appetite), guardBias, grooveTrust (how much they aim to ride written lines),
 // sweepSkill, nerve (execution error under pressure), patience (blanking ends).
+// v2 adds switchTrust (aiming for junction branches) and cutBias (appetite
+// for hit-weight groove-cuts); older skips default from grooveTrust.
 export const SKIPS = [
   { name: 'Mara Ashby',    club: 'Ashby Keepers',   rating: 78, aggression: 0.45, guardBias: 0.55, grooveTrust: 0.70, sweepSkill: 0.80, nerve: 0.85, patience: 0.70, line: 'Writes the line, then trusts it.' },
   { name: 'Tomas Brine',   club: 'Brine Cut',       rating: 74, aggression: 0.65, guardBias: 0.35, grooveTrust: 0.40, sweepSkill: 0.65, nerve: 0.70, patience: 0.40, line: 'Hits first, reads the ice after.' },
@@ -75,9 +95,21 @@ export const SKIPS = [
   { name: 'Finn Okafor',   club: 'Okafor Cut',      rating: 76, aggression: 0.66, guardBias: 0.34, grooveTrust: 0.46, sweepSkill: 0.74, nerve: 0.79, patience: 0.48, line: 'Hit and roll, every single time.' },
   { name: 'Greta Lind',    club: 'Lind Staircase',  rating: 79, aggression: 0.43, guardBias: 0.63, grooveTrust: 0.74, sweepSkill: 0.83, nerve: 0.87, patience: 0.82, line: 'Corner guards, then the long draw.' },
   { name: 'Silas Crowe',   club: 'Crowe Flight',    rating: 85, aggression: 0.68, guardBias: 0.36, grooveTrust: 0.66, sweepSkill: 0.88, nerve: 0.93, patience: 0.60, line: 'Erases first. Asks later.' },
+  { name: 'Tessa Marlow',  club: 'Marlow Pound',    rating: 76, aggression: 0.52, guardBias: 0.54, grooveTrust: 0.78, sweepSkill: 0.81, nerve: 0.84, patience: 0.72, switchTrust: 0.92, cutBias: 0.35, line: 'Builds junctions, then takes the branch you missed.' },
+  { name: 'Yuri Ostrov',   club: 'Ostrov Lock',     rating: 79, aggression: 0.71, guardBias: 0.32, grooveTrust: 0.44, sweepSkill: 0.70, nerve: 0.86, patience: 0.44, switchTrust: 0.40, cutBias: 0.95, line: 'Cuts your line at hit weight and calls it his.' },
+  { name: 'Ada Sloot',     club: 'Sloot Gates',     rating: 81, aggression: 0.47, guardBias: 0.59, grooveTrust: 0.86, sweepSkill: 0.89, nerve: 0.91, patience: 0.79, switchTrust: 0.96, cutBias: 0.30, line: 'Twin gates, twin lines — she picks the deeper one.' },
+  { name: 'Boris Wold',    club: 'Wold Reach',      rating: 73, aggression: 0.82, guardBias: 0.24, grooveTrust: 0.28, sweepSkill: 0.60, nerve: 0.76, patience: 0.30, switchTrust: 0.25, cutBias: 0.90, line: 'Every groove is a target. Every throw is hit weight.' },
+  { name: 'Clara Reed',    club: 'Reedbed Cut',     rating: 75, aggression: 0.39, guardBias: 0.68, grooveTrust: 0.64, sweepSkill: 0.77, nerve: 0.83, patience: 0.90, switchTrust: 0.58, cutBias: 0.22, line: 'Lets refreeze do her erasing for her.' },
+  { name: 'Dario Ferrer',  club: 'Ferrer Pound',    rating: 78, aggression: 0.58, guardBias: 0.42, grooveTrust: 0.74, sweepSkill: 0.83, nerve: 0.85, patience: 0.61, switchTrust: 0.80, cutBias: 0.55, line: 'Reshapes a groove mid-slide like wet clay.' },
+  { name: 'Elif Haddad',   club: 'Haddad Basin',    rating: 84, aggression: 0.51, guardBias: 0.57, grooveTrust: 0.90, sweepSkill: 0.94, nerve: 0.95, patience: 0.84, switchTrust: 0.88, cutBias: 0.48, line: 'Deep tramlines only. Shallow writing is gossip.' },
+  { name: 'Felix Crowe',   club: 'Crowe Flight',    rating: 72, aggression: 0.64, guardBias: 0.38, grooveTrust: 0.52, sweepSkill: 0.68, nerve: 0.71, patience: 0.47, switchTrust: 0.66, cutBias: 0.78, line: 'Steals the line, then denies he ever saw it.' },
+  { name: 'Gwen Lark',     club: 'Larkspur Flight', rating: 80, aggression: 0.54, guardBias: 0.51, grooveTrust: 0.82, sweepSkill: 0.87, nerve: 0.90, patience: 0.76, switchTrust: 0.84, cutBias: 0.42, line: 'Calls her contract out loud, then makes it.' },
+  { name: 'Hugo Brine',    club: 'Brine Cut',       rating: 70, aggression: 0.60, guardBias: 0.40, grooveTrust: 0.46, sweepSkill: 0.63, nerve: 0.66, patience: 0.52, switchTrust: 0.44, cutBias: 0.70, line: 'Salt, speed, and a severed tramline.' },
+  { name: 'Iris Dunmore',  club: 'Dunmore Stair',   rating: 83, aggression: 0.44, guardBias: 0.64, grooveTrust: 0.88, sweepSkill: 0.91, nerve: 0.93, patience: 0.87, switchTrust: 0.90, cutBias: 0.36, line: 'Five gates, four junctions, one written answer.' },
+  { name: 'Jonah Kiln',    club: 'Kiln Yard',       rating: 69, aggression: 0.57, guardBias: 0.45, grooveTrust: 0.50, sweepSkill: 0.59, nerve: 0.63, patience: 0.55, switchTrust: 0.52, cutBias: 0.64, line: 'Throws through the junction and hopes it switches.' },
 ];
 
-// 48 named shots / challenges chalked on the lock-house wall. Each is a
+// 96 named shots / challenges chalked on the lock-house wall. Each is a
 // playable setup: stones pre-placed, a target, and a par in throws.
 export const CHALLENGES = [
   ['The Written Line', 'Ride a groove into the button', 'groove'], ['Keeper\u2019s Promise', 'Draw behind your own guard', 'guard'],
@@ -104,9 +136,82 @@ export const CHALLENGES = [
   ['Lock-Keeper\u2019s Nap', 'Score with your eyes on the gauge', 'guard'], ['Winter Ledger', 'Win an end by three or more', 'draw'],
   ['The Erased End', 'Erase every groove, then score', 'groove'], ['Tramline Trap', 'Bait them into your groove', 'groove'],
   ['Last Writing', 'Final stone rides the first groove', 'groove'], ['Flight Champion', 'Beat Wren Lark at Larkspur', 'draw'],
-].map(([name, goal, shot], i) => ({ id: i + 1, name, goal, shot, lock: LOCKS[i % 12].id, ice: ICE_STATES[i % 8].id, par: 1 + (i % 3) }));
+  ['Deep Tramline', 'Ride a deep groove 6 m without sweeping', 'groove'], ['Junction Switch', 'Take the deeper branch at a crossing', 'switch'],
+  ['Cut the Line', 'Sever their groove at hit weight', 'cut'], ['Refreeze Ledger', 'Score after shallow writing closes shut', 'draw'],
+  ['Reshape the Bend', 'Brush a groove sideways, then ride it', 'groove'], ['Steal the Tramline', 'Cut, then count on their own line', 'cut'],
+  ['Switchback House', 'Switch branches into the four-foot', 'switch'], ['Shallow Gossip', 'Ignore a shallow groove, draw past it', 'draw'],
+  ['Two Branches', 'Write a junction, ride the second branch', 'switch'], ['Severed Promise', 'Cut the line their guard protects', 'cut'],
+  ['Cold Snap', 'Win an end on hard-refreeze ice', 'guard'], ['Clay Brush', 'Reshape twice in one slide', 'groove'],
+  ['Ada\u2019s Branch', 'Beat Ada Sloot at the Sloot Gates switch', 'switch'], ['Yuri\u2019s Cut', 'Survive Yuri Ostrov cutting every line', 'cut'],
+  ['Contract Called', 'Make a called-shot contract for bonus', 'draw'], ['Ghost Line', 'Beat your ghost replay by a metre', 'draw'],
+  ['Caliper Count', 'Win shot by under 5 cm on the caliper', 'freeze'], ['Puzzle Keeper', 'Solve a puzzle problem in one throw', 'draw'],
+  ['Hotseat Honour', 'Win a 2P hotseat end on the same sheet', 'draw'], ['Tramline Trap II', 'Bait them into a deep groove to nowhere', 'groove'],
+  ['Junction Thief', 'Switch onto their branch, steal shot', 'switch'], ['Cut and Roll', 'Cut the groove, roll behind the guard', 'cut'],
+  ['Written Deep', 'Carve a groove past the deep tier', 'groove'], ['Faded Ink', 'Ride a groove two ends after it was written', 'groove'],
+  ['Brush Sculptor', 'Reshape a line around a guard', 'groove'], ['Switch or Die', 'Last stone must switch to count', 'switch'],
+  ['Hit-Weight Editor', 'Cut two grooves in one throw', 'cut'], ['Refreeze Bait', 'Leave shallow writing, watch it vanish', 'guard'],
+  ['Deep Promise', 'Deep groove survives refreeze, ride it', 'groove'], ['Crossing Guard', 'Guard the junction, not the house', 'guard'],
+  ['Branch and Bound', 'Switch, then freeze on shot stone', 'switch'], ['Sever the Highway', 'Cut the centre tramline clean', 'cut'],
+  ['Elif\u2019s Tramline', 'Match Elif Haddad groove for groove', 'groove'], ['Felix Denies', 'Catch Felix Crowe stealing your line', 'cut'],
+  ['Gwen Calls It', 'Call the contract, make the contract', 'draw'], ['Zoom Reading', 'Call shot from the house zoom alone', 'freeze'],
+  ['Ghost of Ends Past', 'Out-ride last end\u2019s ghost path', 'groove'], ['Problem No. 9', 'Solve puzzle nine with a switch', 'switch'],
+  ['Two Keepers', 'Hotseat: both keepers count in one end', 'draw'], ['Junction Ledger', 'Three junctions in one end', 'switch'],
+  ['Cutting Season', 'Five groove-cuts in one match', 'cut'], ['Reshape Season', 'Ten reshapes in one match', 'groove'],
+  ['Deep and Deeper', 'Ride the same tramline three ends running', 'groove'], ['Switchback Final', 'Win the flight on a junction switch', 'switch'],
+  ['The Severed End', 'Cut every written line, then blank', 'cut'], ['Refreeze Final', 'Last end, hard refreeze, deep line only', 'groove'],
+  ['Keeper\u2019s Contract', 'Make three contracts in one match', 'draw'], ['Groovewright', 'Ride, switch, cut and reshape in one end', 'switch'],
+].map(([name, goal, shot], i) => ({ id: i + 1, name, goal, shot, lock: LOCKS[i % 18].id, ice: ICE_STATES[i % 12].id, par: 1 + (i % 3) }));
 
-export const SETUP_COUNT = LOCKS.length * SKIPS.length * ICE_STATES.length * SHOT_TYPES.length; // 13,824
+// 24 called-shot contracts: call the shot type before throwing; make the
+// condition and bank bonus contract points beside the end score.
+export const CONTRACTS = [
+  ['Button Contract', 'draw', 'count', 2], ['Tramline Contract', 'groove', 'deepRide', 3],
+  ['Switch Contract', 'switch', 'junction', 3], ['Sever Contract', 'cut', 'cut', 3],
+  ['Guard Contract', 'guard', 'guard', 1], ['Freeze Contract', 'freeze', 'count', 2],
+  ['Raise Contract', 'raise', 'count', 2], ['Take-out Contract', 'takeout', 'removed', 2],
+  ['Long Ride', 'groove', 'ride6', 3], ['Clean Cut', 'cut', 'cutCount', 4],
+  ['Branch Bonus', 'switch', 'junctionCount', 4], ['No-Brush Draw', 'draw', 'countNoSweep', 3],
+  ['Deep Only', 'groove', 'deepRide', 3], ['House Thief', 'freeze', 'steal', 3],
+  ['Port Guard', 'guard', 'guard', 1], ['Double Bonus', 'takeout', 'removed2', 4],
+  ['Reshape Bonus', 'groove', 'reshape', 2], ['Erase Bonus', 'draw', 'erased', 2],
+  ['Switch Steal', 'switch', 'steal', 4], ['Cut Steal', 'cut', 'steal', 4],
+  ['Corner Contract', 'guard', 'guard', 1], ['Last-Stone Call', 'draw', 'count', 2],
+  ['Hammer Contract', 'draw', 'count2', 3], ['Keeper\u2019s Wager', 'switch', 'junction', 3],
+].map(([name, shot, condition, bonus], i) => ({ id: i + 1, name, shot, condition, bonus }));
+
+// 24 puzzle problems: a set position, one throw, a stated solution goal.
+// stones: [team, x, y]; grooveLine: a pre-written line to ride/switch/cut.
+export const PUZZLES = [
+  ['The Crossing', 'Switch at the junction to steal shot', 'switch', [[1, 0.1, 30.1], [0, 0.9, 27.2], [1, -0.8, 29.7]]],
+  ['Severed Highway', 'Cut their tramline, then count', 'cut', [[1, -0.2, 30.0], [1, 0.0, 26.8], [0, 1.0, 29.5]]],
+  ['Deep Promise', 'Ride the deep groove to the button', 'groove', [[1, 0.4, 30.4], [0, -0.9, 27.5]]],
+  ['Two Guards', 'Draw between the guards, count one', 'draw', [[1, -0.5, 27.0], [1, 0.5, 27.0], [1, 0.2, 30.3]]],
+  ['Freeze Frame', 'Freeze on shot without moving it', 'freeze', [[1, 0.0, 30.0], [0, 1.1, 30.6]]],
+  ['Raise the Gate', 'Raise your guard into the rings', 'raise', [[0, 0.0, 27.4], [1, -0.3, 30.2]]],
+  ['Branch Line', 'Take the left branch at the switch', 'switch', [[1, -0.6, 30.2], [1, 0.7, 29.8], [0, 0.2, 27.0]]],
+  ['Cut and Hide', 'Cut, roll behind cover, count', 'cut', [[1, 0.3, 30.1], [0, -1.0, 28.0], [1, 0.0, 26.9]]],
+  ['Refreeze Trap', 'Shallow line is gone — draw the long way', 'draw', [[1, 0.0, 29.8], [0, 0.8, 30.7]]],
+  ['Reshape Bend', 'Bend the groove round the guard', 'groove', [[1, 0.0, 27.2], [1, -0.2, 30.3], [0, 1.2, 29.9]]],
+  ['Double Trouble', 'Double take-out, stay for shot', 'takeout', [[1, -0.35, 30.0], [1, 0.35, 30.1]]],
+  ['Corner Count', 'Corner guard, then come round it', 'guard', [[1, 0.1, 30.2], [0, -1.1, 27.6]]],
+  ['Junction Guard', 'Guard the crossing, steal next end', 'guard', [[1, -0.4, 30.4], [0, 0.6, 29.6]]],
+  ['Tramline Bait', 'Do not ride their deep line to nowhere', 'draw', [[1, 1.0, 30.8], [0, -0.3, 29.7]]],
+  ['Switch Steal', 'Switch branches, steal the count', 'switch', [[1, 0.15, 30.05], [1, -1.0, 28.2]]],
+  ['Sever Twice', 'One throw, two grooves cut', 'cut', [[1, -0.3, 30.2], [1, 0.5, 29.7], [0, 0.0, 27.0]]],
+  ['Quiet House', 'Blank the end, keep hammer', 'draw', [[0, 0.4, 30.5], [1, -0.7, 30.9]]],
+  ['Deep Freeze', 'Freeze at the end of a deep groove', 'freeze', [[1, -0.1, 30.1], [0, 0.9, 28.4]]],
+  ['Raise Twice', 'Raise, then count two', 'raise', [[0, -0.2, 27.6], [0, 0.5, 30.4], [1, 0.0, 30.0]]],
+  ['Ghost Chase', 'Beat the ghost path into the house', 'draw', [[1, 0.6, 30.3], [0, -0.8, 30.0]]],
+  ['Caliper Problem', 'Win shot by less than 5 cm', 'freeze', [[1, 0.12, 30.0], [0, -0.9, 29.4]]],
+  ['Contract Problem', 'Make the called contract', 'switch', [[1, -0.2, 30.2], [0, 1.0, 27.8]]],
+  ['Hotseat Problem', 'Second keeper to move wins it', 'cut', [[1, 0.0, 30.0], [0, 0.7, 30.5], [1, -0.6, 27.3]]],
+  ['Groovewright Problem', 'Ride, switch or cut — count two', 'switch', [[1, 0.2, 30.1], [1, -0.7, 29.8], [0, 0.9, 27.4]]],
+].map(([name, goal, shot, stones], i) => ({
+  id: i + 1, name, goal, shot, stones,
+  lock: LOCKS[(i * 5) % 18].id, ice: ICE_STATES[(i * 7) % 12].id,
+}));
+
+export const SETUP_COUNT = LOCKS.length * SKIPS.length * ICE_STATES.length * SHOT_TYPES.length; // 62,208
 
 export function lockById(id) { return LOCKS.find(l => l.id === id) || LOCKS[0]; }
 export function iceById(id) { return ICE_STATES.find(i => i.id === id) || ICE_STATES[1]; }

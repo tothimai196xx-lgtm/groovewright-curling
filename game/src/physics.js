@@ -1,9 +1,17 @@
-// GROOVEWRIGHT physics: a stone slides, curls, collides — and writes.
-// The ice remembers: every moving stone carves a groove into a field of
-// cells (depth + direction). A later stone crossing a deep groove is
-// captured: steered along the written direction with lower friction.
-// Sweeping ahead of a stone erases groove depth and straightens curl,
-// so the brush decides whether a written line is ridden or killed.
+// GROOVEWRIGHT v2 physics: a stone slides, curls, collides — and writes.
+// The ice remembers, under named law:
+//  1. DEPTH TIERS — shallow (<0.45) barely steers, written (<0.90) captures,
+//     deep tramline (>=0.90) grips hard, runs keenest, survives refreeze.
+//  2. JUNCTION SWITCH — a groove carved across another stores a second
+//     branch; a stone entering the crossing takes the branch it aligns
+//     with, snapping onto the deeper written line.
+//  3. GROOVE-CUT — hit weight (speed >= 2.0 m/s) crossing an opponent's
+//     groove severs it: depth is cut away and ownership flips to the cutter.
+//  4. REFREEZE — between ends shallow writing closes shut (cleared), deep
+//     tramlines only fade a little. Old shallow lines cannot be farmed.
+//  5. RESHAPE — a reshape brush bends groove direction sideways instead of
+//     erasing depth, steering a written line around a guard.
+// Sweeping still erases; the brush decides ride, reshape, or scrub out.
 
 export const SHEET = {
   length: 34,          // hack (y=0) to back boards, metres
@@ -19,12 +27,26 @@ const CELL = 0.2;
 const COLS = 26;                       // x from -2.6 to 2.6
 const ROWS = Math.ceil(SHEET.length / CELL) + 2;
 
+export const GROOVE_TIERS = { shallow: 0.45, deep: 0.90, cutSpeed: 2.0 };
+export function grooveGrade(depth) {
+  if (depth >= GROOVE_TIERS.deep) return 'deep';
+  if (depth >= GROOVE_TIERS.shallow) return 'written';
+  if (depth > 0.10) return 'shallow';
+  return 'none';
+}
+
 export class GrooveField {
   constructor() {
     this.depth = new Float32Array(COLS * ROWS);
     this.dirX = new Float32Array(COLS * ROWS);
     this.dirY = new Float32Array(COLS * ROWS);
+    // Junction switch: second branch carved across the first.
+    this.altDepth = new Float32Array(COLS * ROWS);
+    this.altDirX = new Float32Array(COLS * ROWS);
+    this.altDirY = new Float32Array(COLS * ROWS);
+    this.owner = new Int8Array(COLS * ROWS).fill(-1); // team that wrote it
     this.maxDepth = 0;
+    this.junctionsFormed = 0;
   }
   idx(x, y) {
     const c = Math.floor((x + 2.6) / CELL), r = Math.floor(y / CELL);
@@ -33,15 +55,40 @@ export class GrooveField {
   }
   // A moving stone writes: depth grows with contact time and carve rate,
   // direction blends toward the stone's heading (the groove remembers way).
-  carve(x, y, vx, vy, amount) {
+  carve(x, y, vx, vy, amount, team = -1) {
     const sp = Math.hypot(vx, vy); if (sp < 0.05) return;
     const ux = vx / sp, uy = vy / sp;
+    // Dedupe cells (offsets can land in the same cell at boundaries),
+    // keeping the strongest weight per cell.
+    const cells = new Map();
     for (let dc = -1; dc <= 1; dc++) for (let dr = -1; dr <= 1; dr++) {
       const i = this.idx(x + dc * CELL * 0.8, y + dr * CELL * 0.8);
       if (i < 0) continue;
       const w = (dc === 0 && dr === 0) ? 1 : 0.35;
+      if (!cells.has(i) || cells.get(i) < w) cells.set(i, w);
+    }
+    for (const [i, w] of cells) {
       const add = amount * w;
       const old = this.depth[i];
+      // Junction switch: carving across an existing written line at a
+      // distinctly different heading (>~6 degrees — real curling lines
+      // cross shallow) stores this heading as the cell's second branch
+      // instead of overwriting the first: the crossing becomes a switch.
+      const crossDot = old > 0.25 ? ux * this.dirX[i] + uy * this.dirY[i] : 1;
+      if (old > 0.25 && crossDot < 0.995 && crossDot > -0.2) {
+        const wasJunction = this.altDepth[i] >= 0.35;
+        const aOld = this.altDepth[i];
+        const aBlend = aOld <= 0.01 ? 1 : Math.min(0.6, add / (aOld + add) * 2);
+        let ax = this.altDirX[i] + (ux - this.altDirX[i]) * aBlend;
+        let ay = this.altDirY[i] + (uy - this.altDirY[i]) * aBlend;
+        const am = Math.hypot(ax, ay) || 1;
+        this.altDirX[i] = ax / am; this.altDirY[i] = ay / am;
+        this.altDepth[i] = Math.min(1.6, aOld + add * 1.6);
+        this.depth[i] = Math.min(1.6, old + add * 0.35); // crossing also deepens
+        if (!wasJunction && this.altDepth[i] >= 0.35 && w === 1) this.junctionsFormed++;
+        if (team >= 0 && this.altDepth[i] > old) this.owner[i] = team;
+        continue;
+      }
       const nd = Math.min(1.6, old + add);
       const blend = old <= 0.01 ? 1 : Math.min(0.6, add / (old + add) * 2);
       let dx = this.dirX[i] + (ux - this.dirX[i]) * blend;
@@ -49,13 +96,51 @@ export class GrooveField {
       const m = Math.hypot(dx, dy) || 1;
       this.dirX[i] = dx / m; this.dirY[i] = dy / m;
       this.depth[i] = nd;
+      if (team >= 0 && (old < 0.30 || add > old * 0.45)) this.owner[i] = team;
       if (nd > this.maxDepth) this.maxDepth = nd;
     }
   }
   sample(x, y) {
     const i = this.idx(x, y);
-    if (i < 0) return { depth: 0, dx: 0, dy: 1 };
-    return { depth: this.depth[i], dx: this.dirX[i], dy: this.dirY[i] };
+    if (i < 0) return { depth: 0, dx: 0, dy: 1, grade: 'none', owner: -1, altDepth: 0, adx: 0, ady: 1, junction: false };
+    return {
+      depth: this.depth[i], dx: this.dirX[i], dy: this.dirY[i],
+      grade: grooveGrade(this.depth[i]), owner: this.owner[i],
+      altDepth: this.altDepth[i], adx: this.altDirX[i], ady: this.altDirY[i],
+      junction: this.altDepth[i] >= 0.35 && this.depth[i] > 0.25,
+    };
+  }
+  // Groove-cut: hit weight severs an opponent's groove under the stone.
+  cutAt(x, y, team, amount) {
+    let cut = 0, flipped = 0;
+    for (let dc = -1; dc <= 1; dc++) for (let dr = -1; dr <= 1; dr++) {
+      const i = this.idx(x + dc * CELL * 0.8, y + dr * CELL * 0.8);
+      if (i < 0 || this.owner[i] === team || this.owner[i] < 0) continue;
+      const w = (dc === 0 && dr === 0) ? 1 : 0.4;
+      const sever = Math.min(this.depth[i], amount * w);
+      if (sever <= 0) continue;
+      this.depth[i] -= sever; cut += sever;
+      if (this.depth[i] < 0.30) { this.owner[i] = team; flipped++; }
+    }
+    return { cut, flipped };
+  }
+  // Reshape brush: bend groove direction toward (bendX, bendY), keep depth.
+  reshape(x, y, radius, bendX, bendY, amount) {
+    let bent = 0;
+    const r = Math.ceil(radius / CELL);
+    const c0 = Math.floor((x + 2.6) / CELL), r0 = Math.floor(y / CELL);
+    for (let dc = -r; dc <= r; dc++) for (let dr = -r; dr <= r; dr++) {
+      const c = c0 + dc, rr = r0 + dr;
+      if (c < 0 || c >= COLS || rr < 0 || rr >= ROWS) continue;
+      const i = rr * COLS + c;
+      if (this.depth[i] < 0.12) continue;
+      const k = Math.min(0.5, amount);
+      let dx = this.dirX[i] + bendX * k, dy = this.dirY[i] + bendY * k;
+      const m = Math.hypot(dx, dy) || 1;
+      bent += Math.abs(dx / m - this.dirX[i]) + Math.abs(dy / m - this.dirY[i]);
+      this.dirX[i] = dx / m; this.dirY[i] = dy / m;
+    }
+    return bent;
   }
   // The brush erases: depth ahead of the stone is scrubbed toward zero.
   erase(x, y, radius, amount) {
@@ -68,26 +153,58 @@ export class GrooveField {
       const i = rr * COLS + c;
       const cut = Math.min(this.depth[i], amount);
       this.depth[i] -= cut; erased += cut;
+      this.altDepth[i] = Math.max(0, this.altDepth[i] - amount * 0.8);
+      if (this.depth[i] < 0.05 && this.altDepth[i] < 0.05) this.owner[i] = -1;
     }
     return erased;
   }
-  fade(factor) { // between ends the ice partly forgets
-    for (let i = 0; i < this.depth.length; i++) this.depth[i] *= factor;
-    this.maxDepth *= factor;
+  // Refreeze between ends: shallow writing closes shut (cleared outright),
+  // written lines fade by `factor`, deep tramlines barely fade. Returns an
+  // audit the ledger can quote.
+  fade(factor) {
+    let cleared = 0, deepKept = 0, writtenKept = 0;
+    for (let i = 0; i < this.depth.length; i++) {
+      const d = this.depth[i];
+      if (d <= 0) continue;
+      if (d < GROOVE_TIERS.shallow) {
+        this.depth[i] = 0; this.altDepth[i] *= factor * 0.5; cleared++;
+        if (this.altDepth[i] < 0.05) this.owner[i] = -1;
+      } else if (d >= GROOVE_TIERS.deep) {
+        this.depth[i] = d * Math.sqrt(Math.max(factor, 0.55)); deepKept++;
+      } else {
+        this.depth[i] = d * factor; writtenKept++;
+      }
+      this.altDepth[i] *= factor;
+    }
+    this.maxDepth = 0;
+    for (let i = 0; i < this.depth.length; i++) if (this.depth[i] > this.maxDepth) this.maxDepth = this.depth[i];
+    return { cleared, deepKept, writtenKept };
   }
   clone() {
     const g = new GrooveField();
     g.depth.set(this.depth); g.dirX.set(this.dirX); g.dirY.set(this.dirY);
-    g.maxDepth = this.maxDepth;
+    g.altDepth.set(this.altDepth); g.altDirX.set(this.altDirX); g.altDirY.set(this.altDirY);
+    g.owner.set(this.owner);
+    g.maxDepth = this.maxDepth; g.junctionsFormed = this.junctionsFormed;
     return g;
   }
   cellsAbove(threshold) {
     const out = [];
     for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
       const i = r * COLS + c;
-      if (this.depth[i] > threshold) out.push({ x: -2.6 + (c + 0.5) * CELL, y: (r + 0.5) * CELL, depth: this.depth[i], dx: this.dirX[i], dy: this.dirY[i] });
+      if (this.depth[i] > threshold) out.push({
+        x: -2.6 + (c + 0.5) * CELL, y: (r + 0.5) * CELL, depth: this.depth[i],
+        dx: this.dirX[i], dy: this.dirY[i], grade: grooveGrade(this.depth[i]),
+        owner: this.owner[i], altDepth: this.altDepth[i],
+        junction: this.altDepth[i] >= 0.35 && this.depth[i] > 0.25,
+      });
     }
     return out;
+  }
+  junctionCells() { return this.cellsAbove(0.25).filter(c => c.junction); }
+  deepCells(team = -1) {
+    return this.cellsAbove(GROOVE_TIERS.deep - 0.001)
+      .filter(c => c.depth >= GROOVE_TIERS.deep && (team < 0 || c.owner === team));
   }
 }
 
@@ -107,25 +224,52 @@ export function stepPhysics(stones, grooves, env, dt, sweep, audit) {
     if (sp <= 0.001) { s.vx = 0; s.vy = 0; continue; }
     const ux = s.vx / sp, uy = s.vy / sp;
 
-    // Groove capture: a deep written line steers the stone along itself.
+    // Groove-cut first: hit weight crossing an opponent's groove severs it
+    // before the groove can capture the cutter.
+    const g0 = grooves.sample(s.x, s.y);
+    if (s.thrown && sp >= GROOVE_TIERS.cutSpeed && g0.owner >= 0 && g0.owner !== s.team && g0.depth > 0.25) {
+      const severed = grooves.cutAt(s.x, s.y, s.team, dt * 2.4);
+      if (audit && severed.cut > 0) {
+        audit.cutDepth = (audit.cutDepth || 0) + severed.cut;
+        if (!s._cutting) { s._cutting = true; audit.cuts = (audit.cuts || 0) + 1; }
+      }
+    } else if (sp < GROOVE_TIERS.cutSpeed * 0.8) s._cutting = false;
+
+    // Groove capture by tier, with junction switch: at a crossing the stone
+    // takes the branch it aligns with better (the deeper branch wins ties),
+    // snapping onto that written line.
     const g = grooves.sample(s.x, s.y);
     let friction = ice.friction * lock.pebble;
     let curlScale = 1;
     if (g.depth > 0.22 && s.thrown) {
-      const align = ux * g.dx + uy * g.dy; // travelling with the writing?
+      let bx = g.dx, by = g.dy, bDepth = g.depth;
+      const alignMain = ux * g.dx + uy * g.dy;
+      const alignAlt = g.junction ? ux * g.adx + uy * g.ady : -1;
+      if (g.junction && alignAlt > alignMain + 0.005 && alignAlt > 0.45) {
+        bx = g.adx; by = g.ady; bDepth = Math.max(g.depth, g.altDepth);
+        if (audit && !s._switched) { s._switched = true; audit.junctions = (audit.junctions || 0) + 1; }
+      }
+      const align = ux * bx + uy * by; // travelling with the writing?
       if (align > 0.55) {
-        const grip = Math.min(1, (g.depth - 0.22) * 1.5);
-        const steer = grip * 2.6 * dt; // turn rate toward groove heading
-        s.vx += (g.dx * sp - s.vx) * Math.min(1, steer);
-        s.vy += (g.dy * sp - s.vy) * Math.min(1, steer);
-        friction *= 1 - 0.38 * grip;      // the groove is polished: runs keener
+        const grade = grooveGrade(bDepth);
+        const tierGrip = grade === 'deep' ? 1.35 : grade === 'written' ? 1.0 : 0.45;
+        const grip = Math.min(1, (bDepth - 0.22) * 1.5 * tierGrip);
+        const steer = grip * (grade === 'deep' ? 3.6 : 2.6) * dt;
+        s.vx += (bx * sp - s.vx) * Math.min(1, steer);
+        s.vy += (by * sp - s.vy) * Math.min(1, steer);
+        friction *= 1 - (grade === 'deep' ? 0.48 : 0.38) * grip;
         curlScale *= 1 - 0.75 * grip;     // and holds the stone straight
-        if (audit && grip > 0.35) audit.grooveMetres += sp * dt;
+        if (audit && grip > 0.35) {
+          audit.grooveMetres += sp * dt;
+          if (grade === 'deep') audit.deepMetres = (audit.deepMetres || 0) + sp * dt;
+          if (g.owner >= 0 && g.owner !== s.team) audit.oppGrooveMetres = (audit.oppGrooveMetres || 0) + sp * dt;
+        }
         if (audit && grip > 0.6 && !s._captured) { s._captured = true; audit.captures++; }
       }
     }
 
-    // Sweeping: brush ahead cuts friction, kills curl, erases the groove.
+    // Sweeping: erase mode scrubs the groove out; reshape mode bends its
+    // direction toward the brush offset, keeping depth. Both cut friction.
     let sweepingThis = false;
     if (sweep && sweep.active && s.thrown) {
       const bx = s.x + ux * 0.55, by = s.y + uy * 0.55;
@@ -135,8 +279,18 @@ export function stepPhysics(stones, grooves, env, dt, sweep, audit) {
         const power = sweep.power || 1;
         friction *= 1 - ice.sweep * 0.42 * power;
         curlScale *= 1 - 0.72 * power;
-        const erased = grooves.erase(bx, by, 0.42, dt * 1.15 * power);
-        if (audit) { audit.sweepMetres += sp * dt; audit.erased += erased; }
+        if (sweep.mode === 'reshape') {
+          const bendX = clamp((sweep.x - s.x) * 1.6, -1, 1);
+          const bent = grooves.reshape(bx, by, 0.5, bendX, 0.25, dt * 1.9 * power);
+          if (audit) {
+            audit.sweepMetres += sp * dt;
+            audit.reshaped = (audit.reshaped || 0) + bent;
+            if (bent > 0.001 && !s._reshaped) { s._reshaped = true; audit.reshapes = (audit.reshapes || 0) + 1; }
+          }
+        } else {
+          const erased = grooves.erase(bx, by, 0.42, dt * 1.15 * power);
+          if (audit) { audit.sweepMetres += sp * dt; audit.erased += erased; }
+        }
       }
     }
 
@@ -157,8 +311,8 @@ export function stepPhysics(stones, grooves, env, dt, sweep, audit) {
 
     // The stone writes its groove (slower = deeper bite, capped).
     if (s.thrown && nsp > 0.12) {
-      const bite = lock.carve * ice.carve * dt * (0.55 + 0.5 / (nsp + 0.6));
-      grooves.carve(s.x, s.y, s.vx, s.vy, bite * (sweepingThis ? 0.35 : 1));
+      const bite = lock.carve * ice.carve * dt * (0.55 + 0.5 / (nsp + 0.6)) * 1.35;
+      grooves.carve(s.x, s.y, s.vx, s.vy, bite * (sweepingThis ? 0.35 : 1), s.team);
     }
   }
 
@@ -217,10 +371,14 @@ export function scoreEnd(stones) {
 
 // Simulate one throw to rest (used by AI, aim preview and the self-test).
 // Returns final stones, the groove field after writing, and an audit.
-export function simulateThrow(stonesIn, groovesIn, env, throwSpec, sweepPlan) {
+export function simulateThrow(stonesIn, groovesIn, env, throwSpec, sweepPlan, dtOverride) {
   const stones = cloneStones(stonesIn);
   const grooves = groovesIn.clone();
-  const audit = { captures: 0, grooveMetres: 0, sweepMetres: 0, erased: 0, collisions: 0, removed: 0, steps: 0 };
+  const audit = {
+    captures: 0, grooveMetres: 0, deepMetres: 0, oppGrooveMetres: 0,
+    junctions: 0, cuts: 0, cutDepth: 0, reshapes: 0, reshaped: 0,
+    sweepMetres: 0, erased: 0, collisions: 0, removed: 0, steps: 0,
+  };
   const stone = makeStone(throwSpec.team, throwSpec.x ?? 0, throwSpec.y ?? 0.6);
   stone.thrown = true;
   stone.spin = throwSpec.curl ?? 1;
@@ -228,9 +386,9 @@ export function simulateThrow(stonesIn, groovesIn, env, throwSpec, sweepPlan) {
   stone.vx = Math.sin(ang) * throwSpec.speed;
   stone.vy = Math.cos(ang) * throwSpec.speed;
   stones.push(stone);
-  const dt = 1 / 240;
+  const dt = dtOverride || 1 / 240;
   const path = [];
-  for (let step = 0; step < 240 * 26; step++) {
+  for (let step = 0; step < 26 / dt; step++) {
     let sweep = null;
     if (sweepPlan) sweep = sweepPlan(step * dt, stone);
     stepPhysics(stones, grooves, env, dt, sweep, audit);

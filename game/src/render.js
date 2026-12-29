@@ -3,7 +3,8 @@
 // so grooves, guards and the house all read at a glance. Brass gauges,
 // tarred timber and slate — the lock-keeper's yard, not an arena.
 import { SHEET, distToButton } from './physics.js';
-import { LOCKS, SKIPS, ICE_STATES, SHOT_TYPES, CHALLENGES } from './data.js';
+import { LOCKS, SKIPS, ICE_STATES, SHOT_TYPES, CHALLENGES, PUZZLES, SETUP_COUNT } from './data.js';
+import { caliper } from './systems.js';
 
 export const W = 1280, H = 800;
 export const SHEET_RECT = { x: 34, y: 118, w: 852, h: 452 }; // px
@@ -58,7 +59,9 @@ export function drawScene(ctx, S) {
   drawTopBar(ctx, S);
   drawSheet(ctx, S);
   drawGrooves(ctx, S);
+  drawGhost(ctx, S);
   drawPreview(ctx, S);
+  drawCaliper(ctx, S);
   drawBrushTrail(ctx, S);
   drawStones(ctx, S);
   drawBrush(ctx, S);
@@ -68,6 +71,7 @@ export function drawScene(ctx, S) {
   if (S.mode === 'bracket') drawBracket(ctx, S);
   if (S.mode === 'career') drawCareer(ctx, S);
   if (S.mode === 'challenges') drawChallenges(ctx, S);
+  if (S.mode === 'puzzles') drawPuzzles(ctx, S);
   if (S.mode === 'endScore' || S.mode === 'matchEnd') drawEndCard(ctx, S);
   drawButtons(ctx, S);
 }
@@ -75,15 +79,16 @@ export function drawScene(ctx, S) {
 function drawTopBar(ctx, S) {
   ctx.fillStyle = '#141f27'; ctx.fillRect(0, 0, W, 92);
   ctx.fillStyle = BRASS; ctx.fillRect(0, 92, W, 3);
-  text(ctx, 'GROOVEWRIGHT', 34, 32, 33, PAPER);
-  sans(ctx, 'the ice remembers every groove', 36, 66, 14, '#c9b98a', 'left', '600');
+  text(ctx, 'GROOVEWRIGHT v2', 34, 32, 33, PAPER);
+  sans(ctx, 'deep grooves · junction switches · groove-cuts', 36, 66, 13.5, '#c9b98a', 'left', '600');
   // End / hammer / score: the three facts a curling screenshot must carry.
   const cx = 700;
   sans(ctx, `END ${S.end} / ${S.endsTotal}`, cx - 235, 30, 21, '#ffffff', 'center', '800');
   sans(ctx, S.hammer === 0 ? 'HAMMER: YOU' : 'HAMMER: SKIP', cx - 235, 62, 16, S.hammer === 0 ? '#f2a08c' : '#9db9e8', 'center', '800');
   rr(ctx, cx - 140, 12, 290, 68, 10); ctx.fillStyle = PAPER; ctx.fill();
   sans(ctx, `${TEAM[0].short} ${S.totals[0]} — ${S.totals[1]} ${TEAM[1].short}`, cx + 5, 36, 25, INK, 'center', '900');
-  sans(ctx, S.turnTeam === 0 ? 'your stone' : `${S.skip.name} to throw`, cx + 5, 64, 14, '#5a4a2a', 'center', '700');
+  sans(ctx, S.mode2P ? (S.turnTeam === 0 ? 'Keeper 1 · Brass' : 'Keeper 2 · Slate · 2P hotseat')
+    : (S.turnTeam === 0 ? 'your stone' : `${S.skip.name} to throw`), cx + 5, 64, 14, '#5a4a2a', 'center', '700');
   sans(ctx, S.lock.name, 1246, 28, 19, '#ffffff', 'right', '800');
   sans(ctx, `${S.ice.name} · vs ${S.skip.name} (${S.skip.rating})`, 1246, 54, 14, '#c9d4dc', 'right', '600');
   sans(ctx, `seed ${S.seed} · #${S.hash}`, 1246, 76, 12, '#8fa3b0', 'right', '600');
@@ -150,8 +155,9 @@ function drawSheet(ctx, S) {
   ctx.moveTo(gx, gy); ctx.lineTo(gx + Math.cos(S.gaugeAngle) * 10, gy + Math.sin(S.gaugeAngle) * 10); ctx.stroke();
 }
 
-// Grooves: the written ice. Deep cells draw as dark tramlines with a pale
-// polished centre; direction ticks show which way the writing runs.
+// Grooves by tier: shallow = pale scratch (refreezes shut), written = dark
+// line, deep tramline = brass-edged rail. Owner tint on the edge; junction
+// switches get a brass diamond where two written lines cross.
 function drawGrooves(ctx, S) {
   const cells = S.grooves.cellsAbove(0.10);
   ctx.save(); rr(ctx, SHEET_RECT.x, SHEET_RECT.y, SHEET_RECT.w, SHEET_RECT.h, 8); ctx.clip();
@@ -160,17 +166,74 @@ function drawGrooves(ctx, S) {
     const p = toPx(c.x, c.y);
     const q = toPx(c.x + c.dx * 0.30, c.y + c.dy * 0.30);
     const a = Math.min(0.62, c.depth * 0.52);
-    ctx.strokeStyle = `rgba(38,64,84,${a})`;
+    if (c.grade === 'deep') {
+      ctx.strokeStyle = c.owner === 1 ? 'rgba(36,86,166,0.85)' : 'rgba(184,134,46,0.90)';
+      ctx.lineWidth = 8.5;
+      ctx.beginPath(); ctx.moveTo(p.px, p.py); ctx.lineTo(q.px, q.py); ctx.stroke();
+    }
+    ctx.strokeStyle = c.grade === 'shallow' ? `rgba(120,150,170,${a * 0.7})` : `rgba(38,64,84,${a})`;
     ctx.lineWidth = 2 + c.depth * 4.2;
     ctx.beginPath(); ctx.moveTo(p.px, p.py); ctx.lineTo(q.px, q.py); ctx.stroke();
     ctx.strokeStyle = `rgba(240,248,252,${a * 0.8})`;
     ctx.lineWidth = 1.4 + c.depth * 2.2;
     ctx.beginPath(); ctx.moveTo(p.px, p.py); ctx.lineTo(q.px, q.py); ctx.stroke();
   }
+  // Junction switch diamonds (thinned so crossings read, not confetti).
+  for (const c of cells) {
+    if (!c.junction) continue;
+    if ((Math.round(c.x * 5) + Math.round(c.y * 5)) % 3 !== 0) continue;
+    const p = toPx(c.x, c.y);
+    ctx.save(); ctx.translate(p.px, p.py); ctx.rotate(Math.PI / 4);
+    ctx.fillStyle = '#e9b949'; ctx.strokeStyle = '#17242e'; ctx.lineWidth = 1.6;
+    ctx.fillRect(-6, -6, 12, 12); ctx.strokeRect(-6, -6, 12, 12);
+    ctx.restore();
+  }
   ctx.restore();
   if (cells.length) {
-    sans(ctx, 'written grooves — later stones ride them · sweep to erase', SHEET_RECT.x + 8, SHEET_RECT.y + SHEET_RECT.h + 22, 14, '#c9d4dc', 'left', '700');
+    sans(ctx, 'grooves: shallow fades · written captures · DEEP tramline grips · ◆ junction switch',
+      SHEET_RECT.x + 8, SHEET_RECT.y + SHEET_RECT.h + 22, 13.5, '#c9d4dc', 'left', '700');
   }
+}
+
+// Ghost / what-if replay: the no-sweep line (or last throw) in cyan dashes.
+function drawGhost(ctx, S) {
+  if (!S.ghostPath || S.ghostPath.length < 2) return;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(20,160,190,0.85)'; ctx.lineWidth = 3; ctx.setLineDash([4, 7]);
+  ctx.beginPath();
+  S.ghostPath.forEach((p, i) => { const q = toPx(p.x, p.y); i ? ctx.lineTo(q.px, q.py) : ctx.moveTo(q.px, q.py); });
+  ctx.stroke(); ctx.setLineDash([]);
+  const end = toPx(S.ghostPath[S.ghostPath.length - 1].x, S.ghostPath[S.ghostPath.length - 1].y);
+  ctx.beginPath(); ctx.arc(end.px, end.py, 15, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(20,160,190,0.95)'; ctx.lineWidth = 3; ctx.stroke();
+  ctx.font = "900 12px 'Segoe UI', Arial, sans-serif"; ctx.textAlign = 'center';
+  ctx.strokeStyle = 'rgba(244,236,217,0.95)'; ctx.lineWidth = 4;
+  const label = S.ghostLabel || 'GHOST (no-sweep line)';
+  const mid = S.ghostPath[Math.floor(S.ghostPath.length * 0.55)];
+  const mp = toPx(mid.x, mid.y);
+  ctx.strokeText(label, mp.px, mp.py - 30);
+  ctx.fillStyle = '#0b6b82'; ctx.fillText(label, mp.px, mp.py - 30);
+  ctx.restore();
+}
+
+// Caliper: measured lines from the button to the closest house stones.
+function drawCaliper(ctx, S) {
+  const rows = caliper(S.stones).slice(0, 3);
+  if (!rows.length) return;
+  const tee = toPx(0, SHEET.teeY);
+  ctx.save();
+  rows.forEach((r, i) => {
+    const p = toPx(r.x, r.y);
+    ctx.strokeStyle = i === 0 ? 'rgba(233,185,73,0.95)' : 'rgba(90,74,42,0.55)';
+    ctx.lineWidth = i === 0 ? 2.6 : 1.6; ctx.setLineDash([3, 4]);
+    ctx.beginPath(); ctx.moveTo(tee.px, tee.py); ctx.lineTo(p.px, p.py); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.font = "900 12px 'Segoe UI', Arial, sans-serif"; ctx.textAlign = 'center';
+    ctx.strokeStyle = 'rgba(244,236,217,0.95)'; ctx.lineWidth = 4;
+    ctx.strokeText(`${r.cm} cm`, (tee.px + p.px) / 2, (tee.py + p.py) / 2 - 8);
+    ctx.fillStyle = '#5a4a2a'; ctx.fillText(`${r.cm} cm`, (tee.px + p.px) / 2, (tee.py + p.py) / 2 - 8);
+  });
+  ctx.restore();
 }
 
 function drawPreview(ctx, S) {
@@ -258,20 +321,22 @@ function drawBrush(ctx, S) {
   ctx.restore();
   ctx.font = "900 13px 'Segoe UI', Arial, sans-serif"; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.strokeStyle = 'rgba(244,236,217,0.95)'; ctx.lineWidth = 4;
-  ctx.strokeText('SWEEPING — groove erasing', p.px, p.py - 46);
-  ctx.fillStyle = '#8f2a1a'; ctx.fillText('SWEEPING — groove erasing', p.px, p.py - 46);
+  const brushLabel = S.brushMode === 'reshape' ? 'RESHAPE — bending the groove' : 'SWEEPING — groove erasing';
+  ctx.strokeText(brushLabel, p.px, p.py - 46);
+  ctx.fillStyle = S.brushMode === 'reshape' ? '#0b6b82' : '#8f2a1a';
+  ctx.fillText(brushLabel, p.px, p.py - 46);
 }
 
 function drawRightPanel(ctx, S) {
   const x = 902, w = 352;
   rr(ctx, x, 108, w, 486, 12); ctx.fillStyle = 'rgba(244,236,217,0.97)'; ctx.fill();
   ctx.strokeStyle = BRASS; ctx.lineWidth = 3; ctx.stroke();
-  let y = 134;
-  text(ctx, 'Lock ledger', x + 18, y, 24, INK); y += 30;
+  let y = 130;
+  text(ctx, 'Lock ledger', x + 18, y, 24, INK); y += 26;
   // Scoreboard by end.
   sans(ctx, 'END', x + 18, y, 12, '#6a5a3a', 'left', '900');
   for (let e = 1; e <= S.endsTotal; e++) sans(ctx, String(e), x + 62 + (e - 1) * 30, y, 13, '#6a5a3a', 'center', '900');
-  sans(ctx, 'TOT', x + w - 26, y, 12, '#6a5a3a', 'center', '900'); y += 20;
+  sans(ctx, 'TOT', x + w - 26, y, 12, '#6a5a3a', 'center', '900'); y += 18;
   for (let t = 0; t < 2; t++) {
     ctx.beginPath(); ctx.arc(x + 26, y, 8, 0, Math.PI * 2); ctx.fillStyle = TEAM[t].color; ctx.fill();
     for (let e = 1; e <= S.endsTotal; e++) {
@@ -280,12 +345,12 @@ function drawRightPanel(ctx, S) {
       sans(ctx, v, x + 62 + (e - 1) * 30, y, 16, INK, 'center', '800');
     }
     sans(ctx, String(S.totals[t]), x + w - 26, y, 19, INK, 'center', '900');
-    y += 26;
+    y += 23;
   }
   y += 2;
-  ctx.fillStyle = '#d8c9a3'; ctx.fillRect(x + 16, y, w - 32, 2); y += 20;
+  ctx.fillStyle = '#d8c9a3'; ctx.fillRect(x + 16, y, w - 32, 2); y += 16;
   // Stones remaining this end.
-  sans(ctx, `Stones left — end ${S.end}`, x + 18, y, 14, INK, 'left', '800'); y += 20;
+  sans(ctx, `Stones left — end ${S.end}`, x + 18, y, 14, INK, 'left', '800'); y += 18;
   for (let t = 0; t < 2; t++) {
     sans(ctx, TEAM[t].short, x + 18, y, 12, TEAM[t].dark, 'left', '900');
     for (let i = 0; i < SHEET.stonesPerEnd; i++) {
@@ -294,9 +359,9 @@ function drawRightPanel(ctx, S) {
       ctx.strokeStyle = '#8a7a52'; ctx.lineWidth = 1.4; ctx.stroke();
     }
     if (S.hammer === t) sans(ctx, 'HAMMER', x + w - 38, y, 10.5, '#8a6a10', 'center', '900');
-    y += 24;
+    y += 21;
   }
-  y += 4;
+  y += 2;
   // Shot call + meters (aim mode) or skip card.
   if (S.mode === 'aim') {
     sans(ctx, `Call: ${S.shotType.name} — ${S.shotType.blurb}`, x + 18, y, 13.5, INK, 'left', '700'); y += 24;
@@ -306,17 +371,56 @@ function drawRightPanel(ctx, S) {
     sans(ctx, 'Drag on sheet to aim · wheel = weight · SPACE throw', x + 18, y, 13, '#5a4a2a', 'left', '700'); y += 20;
     sans(ctx, 'While sliding: hold SPACE / mouse to sweep & erase', x + 18, y, 13, '#5a4a2a', 'left', '700'); y += 20;
   } else {
-    sans(ctx, `${S.skip.name} · ${S.skip.club}`, x + 18, y, 16, INK, 'left', '900'); y += 22;
-    sans(ctx, `“${S.skip.line}”`, x + 18, y, 13.5, '#5a4a2a', 'left', '600'); y += 24;
-    meter(ctx, x + 18, y, w - 36, 'GROOVE TRUST', S.skip.grooveTrust, '#2456a6', ''); y += 32;
-    meter(ctx, x + 18, y, w - 36, 'AGGRESSION', S.skip.aggression, '#c8402a', ''); y += 32;
-    meter(ctx, x + 18, y, w - 36, 'BRUSHES', S.skip.sweepSkill, '#3f6b35', ''); y += 32;
+    sans(ctx, `${S.skip.name} · ${S.skip.club}`, x + 18, y, 16, INK, 'left', '900'); y += 20;
+    sans(ctx, `“${S.skip.line.length > 46 ? S.skip.line.slice(0, 45) + '…' : S.skip.line}”`, x + 18, y, 13, '#5a4a2a', 'left', '600'); y += 18;
+    meter(ctx, x + 18, y, w - 36, 'GROOVE TRUST', S.skip.grooveTrust, '#2456a6', ''); y += 30;
+    meter(ctx, x + 18, y, w - 36, 'AGGRESSION', S.skip.aggression, '#c8402a', ''); y += 30;
+    meter(ctx, x + 18, y, w - 36, 'BRUSHES', S.skip.sweepSkill, '#3f6b35', ''); y += 30;
   }
-  y = Math.max(y, 470);
-  ctx.fillStyle = '#d8c9a3'; ctx.fillRect(x + 16, y, w - 32, 2); y += 20;
-  sans(ctx, `${LOCKS.length} locks · ${SKIPS.length} skips · ${CHALLENGES.length} named shots`, x + 18, y, 13.5, INK, 'left', '800'); y += 20;
-  sans(ctx, `${ICE_STATES.length} ice states · ${SHOT_TYPES.length} shot types · 13,824 setups`, x + 18, y, 13.5, INK, 'left', '800'); y += 20;
+  y = Math.max(y, 398);
+  ctx.fillStyle = '#d8c9a3'; ctx.fillRect(x + 16, y, w - 32, 2); y += 18;
+  // Called-shot contract + caliper/ghost readouts (v2 ledger layer).
+  if (S.contract) {
+    sans(ctx, `CONTRACT: ${S.contract.name} — call ${S.contract.shot}, +${S.contract.bonus} pts`,
+      x + 18, y, 13, '#8f2a1a', 'left', '900'); y += 19;
+  }
+  if (S.puzzle) {
+    sans(ctx, `PUZZLE ${S.puzzle.id}: ${S.puzzle.name} — one throw`, x + 18, y, 12.5, '#173a73', 'left', '900'); y += 19;
+  }
+  const cal = caliper(S.stones);
+  sans(ctx, cal.length ? `CALIPER shot ${cal[0].cm} cm${cal[1] ? ` · next ${cal[1].cm} cm` : ''}`
+    : 'CALIPER: house empty', x + 18, y, 12.5, INK, 'left', '800'); y += 8;
+  drawHouseZoom(ctx, S, x + 18, y, 150, 76);
+  sans(ctx, `${LOCKS.length} locks · ${SKIPS.length} skips`, x + 182, y + 14, 13.5, INK, 'left', '800');
+  sans(ctx, `${CHALLENGES.length} named shots`, x + 182, y + 32, 13.5, INK, 'left', '800');
+  sans(ctx, `${ICE_STATES.length} ice · ${SHOT_TYPES.length} shot types`, x + 182, y + 50, 13.5, INK, 'left', '800');
+  sans(ctx, `${SETUP_COUNT.toLocaleString('en-US')} setups`, x + 182, y + 68, 14.5, '#8f2a1a', 'left', '900');
+  y += 86;
   sans(ctx, S.message || '', x + 18, y, 13.5, '#8f2a1a', 'left', '800');
+}
+
+// House zoom inset: rings + stones at readable scale, caliper in miniature.
+function drawHouseZoom(ctx, S, x, y, w, h) {
+  rr(ctx, x, y, w, h, 8); ctx.fillStyle = '#eef5f8'; ctx.fill();
+  ctx.strokeStyle = '#8a7a52'; ctx.lineWidth = 1.6; ctx.stroke();
+  const cx = x + w / 2, cy = y + h / 2 + 4;
+  const scaleX = (w / 2 - 8) / SHEET.houseR, scaleY = (h / 2 - 12) / SHEET.houseR;
+  const ringColors = ['#2456a6', '#ffffff', '#c8402a', '#ffffff'];
+  for (let i = 0; i < 4; i++) {
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, SHEET.rings[i] * scaleX, SHEET.rings[i] * scaleY, 0, 0, Math.PI * 2);
+    ctx.fillStyle = ringColors[i]; ctx.fill();
+    ctx.strokeStyle = 'rgba(23,36,46,0.5)'; ctx.lineWidth = 1; ctx.stroke();
+  }
+  for (const s of S.stones) {
+    if (!s.live || distToButton(s) > SHEET.houseR + 0.35) continue;
+    const px = cx + (s.y - SHEET.teeY) * scaleX, py = cy + s.x * scaleY;
+    ctx.beginPath(); ctx.arc(px, py, 6, 0, Math.PI * 2);
+    ctx.fillStyle = '#9aa6ad'; ctx.fill(); ctx.strokeStyle = '#2c383f'; ctx.stroke();
+    ctx.beginPath(); ctx.arc(px, py, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = TEAM[s.team].color; ctx.fill();
+  }
+  sans(ctx, 'HOUSE ZOOM', x + w / 2, y + 9, 10.5, '#173a73', 'center', '900');
 }
 
 function meter(ctx, x, y, w, label, v01, color, valueLabel) {
@@ -347,18 +451,18 @@ function drawMenu(ctx, S) {
   panel(ctx, 70, 128, 760, 470, 'GROOVEWRIGHT');
   sans(ctx, 'Curling on the frozen canal locks, where the ice remembers.', 450, 196, 18, '#5a4a2a', 'center', '700');
   const lines = [
-    'Every stone carves a GROOVE. Later stones crossing it are captured',
-    'and steered along the written line, running keener and straighter.',
-    'Sweeping ahead of your stone ERASES the groove and kills the curl —',
-    'so the brush decides: ride the writing, or scrub it out.',
+    'Every stone carves a GROOVE with a depth tier: shallow fades,',
+    'written captures, DEEP tramline grips. Crossings become JUNCTION',
+    'SWITCHES; hit weight CUTS their groove; shallow writing REFREEZES',
+    'shut between ends; the reshape brush BENDS a line instead of erasing.',
     '',
     `${LOCKS.length} canal locks · ${SKIPS.length} named skips · ${CHALLENGES.length} named shots · ${ICE_STATES.length} ice states`,
-    `${SHOT_TYPES.length} shot types · 13,824 setups · ends, hammer, free-guard zone`,
+    `${SHOT_TYPES.length} shot types · ${SETUP_COUNT.toLocaleString('en-US')} setups · contracts, ghost, caliper, puzzles, 2P`,
   ];
   lines.forEach((l, i) => sans(ctx, l, 450, 232 + i * 27, 17, INK, 'center', i > 4 ? '800' : '600'));
   sans(ctx, `Lock: ${S.lock.name}   ·   Ice: ${S.ice.name}   ·   Skip: ${S.skip.name} (${S.skip.rating})`, 450, 446, 16, '#173a73', 'center', '900');
-  sans(ctx, 'Keys: 1-6 shot type · Q/E turn · arrows aim/weight · SPACE throw & sweep', 450, 476, 14.5, '#5a4a2a', 'center', '700');
-  sans(ctx, 'M menu · T tournament · C career · H challenges · N next lock', 450, 502, 14.5, '#5a4a2a', 'center', '700');
+  sans(ctx, 'Keys: 1-8 shot type · Q/E turn · arrows aim/weight · SPACE throw & sweep', 450, 476, 14.5, '#5a4a2a', 'center', '700');
+  sans(ctx, 'R reshape brush · V ghost · P puzzles · 2 hotseat · M menu · T tournament · H shots', 450, 502, 14.5, '#5a4a2a', 'center', '700');
 }
 
 function drawBracket(ctx, S) {
@@ -398,7 +502,7 @@ function drawCareer(ctx, S) {
 
 function drawChallenges(ctx, S) {
   ctx.fillStyle = 'rgba(10,18,24,0.60)'; ctx.fillRect(0, 95, 900, 540);
-  panel(ctx, 60, 118, 780, 500, '48 Named Shots — the lock-house wall');
+  panel(ctx, 60, 118, 780, 500, '96 Named Shots — the lock-house wall');
   CHALLENGES.slice(S.challengePage * 16, S.challengePage * 16 + 16).forEach((ch, i) => {
     const col = i % 2, row = Math.floor(i / 2);
     const x = 105 + col * 385, y = 212 + row * 46;
@@ -408,7 +512,21 @@ function drawChallenges(ctx, S) {
     sans(ctx, `${ch.id}. ${ch.name}`, x + 12, y - 4, 14.5, INK, 'left', '900');
     sans(ctx, `${ch.goal} · par ${ch.par}${done ? ' · DONE' : ''}`, x + 12, y + 13, 12, '#5a4a2a', 'left', '600');
   });
-  sans(ctx, `Page ${S.challengePage + 1} / 3 · click a shot to play it · ${S.challengesDone.length}/48 chalked off`, 450, 592, 15, '#5a4a2a', 'center', '800');
+  sans(ctx, `Page ${S.challengePage + 1} / 6 · click a shot to play it · ${S.challengesDone.length}/96 chalked off`, 450, 592, 15, '#5a4a2a', 'center', '800');
+}
+
+function drawPuzzles(ctx, S) {
+  ctx.fillStyle = 'rgba(10,18,24,0.60)'; ctx.fillRect(0, 95, 900, 540);
+  panel(ctx, 60, 118, 780, 500, '24 Puzzle Problems — one throw');
+  PUZZLES.slice(0, 16).forEach((pz, i) => {
+    const col = i % 2, row = Math.floor(i / 2);
+    const x = 105 + col * 385, y = 212 + row * 46;
+    rr(ctx, x, y - 18, 365, 40, 8); ctx.fillStyle = '#ffffff'; ctx.fill();
+    ctx.strokeStyle = '#b8a678'; ctx.lineWidth = 1.6; ctx.stroke();
+    sans(ctx, `${pz.id}. ${pz.name} (${pz.shot})`, x + 12, y - 4, 14.5, INK, 'left', '900');
+    sans(ctx, pz.goal, x + 12, y + 13, 12, '#5a4a2a', 'left', '600');
+  });
+  sans(ctx, 'Click a problem to set the position · one throw to solve it', 450, 592, 15, '#5a4a2a', 'center', '800');
 }
 
 function drawEndCard(ctx, S) {

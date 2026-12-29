@@ -2,7 +2,10 @@
 // groove field (physics.simulateThrow) and scored by the position they
 // leave. Personality bends the scoring — a groove-trusting skip pays for
 // lines that ride written ice, an eraser pays for scrubbing yours away,
-// a hitter pays for stones removed. Execution error comes from nerve.
+// a hitter pays for stones removed. v2: skips also aim at junction
+// switches, throw hit-weight groove-cuts across your tramline, pay extra
+// for deep-groove metres, and avoid riding your deep groove unless they
+// trust it enough to steal it. Execution error comes from nerve.
 import { SHEET, simulateThrow, scoreEnd, distToButton, inHouse, inFreeGuardZone, drawSpeed, clamp } from './physics.js';
 
 // Position value from `team`'s point of view after a simulated throw.
@@ -59,6 +62,24 @@ function candidateThrows(state, skip) {
   if (hammerTeam === team && stonesLeft <= 2 && skip.patience > 0.6) {
     targets.push({ kind: 'through', tx: 0, ty: SHEET.backY + 2, speedMul: 1.5 });
   }
+  // v2 groove law: aim through junction switches toward the house, and
+  // throw hit-weight cuts across the opponent's deep tramline.
+  const grooves = state.grooves;
+  if (grooves) {
+    for (const j of grooves.junctionCells().filter(c => c.y > 16 && c.y < 29).slice(0, 3)) {
+      targets.push({ kind: 'switch', tx: j.x * 0.4, ty: SHEET.teeY - 0.4, speedMul: 1.0, viaX: j.x, viaY: j.y });
+    }
+    const oppDeep = grooves.deepCells(1 - team).filter(c => c.y > 18 && c.y < 30);
+    if (oppDeep.length && (skip.cutBias ?? skip.aggression) > 0.35) {
+      const mid = oppDeep[Math.floor(oppDeep.length / 2)];
+      targets.push({ kind: 'cut', tx: mid.x, ty: Math.min(SHEET.teeY, mid.y + 3), speedMul: 1.42, viaX: mid.x, viaY: mid.y });
+    }
+    const myDeep = grooves.deepCells(team).filter(c => c.y > 18 && c.y < 30);
+    if (myDeep.length && skip.grooveTrust > 0.5) {
+      const mid = myDeep[Math.floor(myDeep.length / 2)];
+      targets.push({ kind: 'groove', tx: mid.x * 0.5, ty: SHEET.teeY, speedMul: 0.98, viaX: mid.x, viaY: mid.y });
+    }
+  }
 
   for (const t of targets) {
     for (const curl of [1, -1]) {
@@ -89,14 +110,24 @@ export function chooseThrow(state, skip, rng) {
       const tgt = stones.find(s => s.id === cand.targetId);
       if (tgt && inFreeGuardZone(tgt)) continue;
     }
-    const sim = simulateThrow(stones, grooves, env, cand, null);
+    const sim = simulateThrow(stones, grooves, env, cand, null, 1 / 120);
     let value = evaluatePosition(sim.stones, team, ctx) - before;
     // Personality: groove riders pay for captures; hitters for removals.
     value += sim.audit.grooveMetres * 0.10 * skip.grooveTrust;
     value += sim.audit.captures * 0.35 * skip.grooveTrust;
     value += sim.audit.removed * 0.55 * skip.aggression;
+    // v2 law: deep tramline metres are worth more; junction switches and
+    // groove-cuts pay by personality; riding the opponent's deep groove is
+    // a steal only for skips who trust written ice.
+    value += (sim.audit.deepMetres || 0) * 0.16 * skip.grooveTrust;
+    value += (sim.audit.junctions || 0) * 0.55 * (skip.switchTrust ?? skip.grooveTrust);
+    value += (sim.audit.cuts || 0) * 0.60 * (skip.cutBias ?? skip.aggression);
+    value += (sim.audit.cutDepth || 0) * 0.35 * (skip.cutBias ?? skip.aggression);
+    value += (sim.audit.oppGrooveMetres || 0) * (skip.grooveTrust > 0.72 ? 0.06 : -0.10);
     if (cand.kind === 'guard') value += skip.guardBias * 0.28;
     if (cand.kind === 'takeout') value += skip.aggression * 0.30 - (1 - skip.aggression) * 0.22;
+    if (cand.kind === 'switch') value += (skip.switchTrust ?? skip.grooveTrust) * 0.30;
+    if (cand.kind === 'cut') value += (skip.cutBias ?? skip.aggression) * 0.30;
     if (cand.kind === 'through') value += skip.patience * 0.5;
     // Small deterministic jitter so equal lines vary by skip, not by clock.
     value += (rng() - 0.5) * 0.06;
@@ -115,7 +146,11 @@ export function chooseThrow(state, skip, rng) {
 function describeChoice(best, skip) {
   const a = best.audit;
   const bits = [];
-  if (a.captures > 0) bits.push(`rides a written groove (${a.grooveMetres.toFixed(1)} m captured)`);
+  if ((a.junctions || 0) > 0) bits.push('takes the junction switch onto the deeper branch');
+  if ((a.cuts || 0) > 0) bits.push(`cuts your groove at hit weight (${(a.cutDepth || 0).toFixed(2)} depth severed)`);
+  if ((a.deepMetres || 0) > 1.2) bits.push(`rides the deep tramline (${a.deepMetres.toFixed(1)} m deep)`);
+  else if (a.captures > 0) bits.push(`rides a written groove (${a.grooveMetres.toFixed(1)} m captured)`);
+  if ((a.oppGrooveMetres || 0) > 1.5 && !(a.cuts > 0)) bits.push('steals your written line');
   if (a.removed > 0) bits.push(`removes ${a.removed} stone${a.removed > 1 ? 's' : ''}`);
   if (best.kind === 'guard') bits.push('posts a guard');
   if (best.kind === 'freeze') bits.push('freezes on shot stone');
@@ -163,8 +198,8 @@ export function simulateMatch(env, skipA, skipB, rng, ends = 4, physics) {
     }
     const result = score(stones);
     if (result.team >= 0) { totals[result.team] += result.points; hammer = 1 - result.team; }
-    ledger.push({ end, team: result.team, points: result.points, totals: [...totals] });
-    grooves.fade(env.ice.decay);
+    const refreeze = grooves.fade(env.ice.decay);
+    ledger.push({ end, team: result.team, points: result.points, totals: [...totals], refreeze });
   }
   return { totals, ledger, winner: totals[0] === totals[1] ? -1 : (totals[0] > totals[1] ? 0 : 1) };
 }

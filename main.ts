@@ -1,8 +1,10 @@
-// GROOVEWRIGHT hand-in program (Node 22, standard library only).
+// GROOVEWRIGHT v2 hand-in program (Node 22, standard library only).
 // The game is game/ — static files a desktop browser plays offline:
-// a top-down curling sheet on frozen canal locks where every stone carves
-// a groove into the ice, later stones ride the written line, and sweeping
-// erases it. This program copies game/ and screenshots/ beside it into
+// a top-down curling sheet on frozen canal locks where stones carve
+// tiered grooves, crossings become junction switches, hit weight cuts
+// an opponent's groove, shallow writing refreezes shut, and a reshape
+// brush bends a line. Contracts, ghost replay, caliper, puzzles, 2P.
+// This program copies game/ and screenshots/ beside it into
 // /output (or MAKEFUN_OUTPUT_DIR locally) and writes the dossier the judge
 // reads, using the vendored make.fun library unchanged.
 //
@@ -16,7 +18,7 @@ import { buildDossier, DossierError, type DossierCaps } from './vendor/makefun-g
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-const TITLE = 'GROOVEWRIGHT: the ice remembers — stones carve grooves later stones ride, sweeping erases; 12 locks, 24 skips, 48 shots, 13,824 setups';
+const TITLE = 'GROOVEWRIGHT v2: deep grooves, junction switches, groove-cuts & refreeze — ride or reshape the written ice; 18 locks, 36 skips, 96 shots, 62,208 setups';
 
 function countTree(dir: string): { files: number; bytes: number } {
   let files = 0, bytes = 0;
@@ -75,13 +77,15 @@ async function auditCounts(): Promise<void> {
     iceStates: data.ICE_STATES.length,
     shotTypes: data.SHOT_TYPES.length,
     setups: data.SETUP_COUNT,
+    contracts: data.CONTRACTS.length,
+    puzzles: data.PUZZLES.length,
   };
-  const expected = { locks: 12, skips: 24, challenges: 48, iceStates: 8, shotTypes: 6, setups: 13824 };
+  const expected = { locks: 18, skips: 36, challenges: 96, iceStates: 12, shotTypes: 8, setups: 62208, contracts: 24, puzzles: 24 };
   for (const [key, want] of Object.entries(expected)) {
     const got = counts[key as keyof typeof counts];
     if (got !== want) throw new Error(`content audit: ${key} is ${got}, title claims ${want}`);
   }
-  console.log(`content audit: ${counts.locks} locks × ${counts.skips} skips × ${counts.iceStates} ice × ${counts.shotTypes} shots = ${counts.setups.toLocaleString('en-US')} setups, ${counts.challenges} named shots — matches title`);
+  console.log(`content audit: ${counts.locks} locks × ${counts.skips} skips × ${counts.iceStates} ice × ${counts.shotTypes} shots = ${counts.setups.toLocaleString('en-US')} setups, ${counts.challenges} named shots, ${counts.contracts} contracts, ${counts.puzzles} puzzles — matches title`);
 }
 
 handIn();
